@@ -75,17 +75,21 @@ def run():
     ap.add_argument("--lr", type=float, default=6e-5)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--eval_every", type=int, default=500)
+    ap.add_argument("--train", default=TRAIN)
+    ap.add_argument("--val", default=VAL)
+    ap.add_argument("--out", default=OUT)
+    ap.add_argument("--init", default=CKPT)
     a = ap.parse_args()
     torch.manual_seed(a.seed)
     rng = np.random.default_rng(a.seed)
 
-    model, ck = load_model(CKPT)
+    model, ck = load_model(a.init)
     for p in model.parameters():
         p.requires_grad_(True)
     model.train()
 
-    tr = PlainDataset(TRAIN, seq_len=1024)
-    va = PlainDataset(VAL, seq_len=1024)
+    tr = PlainDataset(a.train, seq_len=1024)
+    va = PlainDataset(a.val, seq_len=1024)
     print(json.dumps({"stage": "start", "train_windows": len(tr),
                       "val_windows": len(va), "base_val_ce":
                       round(val_ce(model.eval(), va), 4)}), flush=True)
@@ -119,7 +123,7 @@ def run():
             torch.save({"model": model.state_dict(), "arm": "v6_full",
                         "gates": model.gates.values()
                         if hasattr(model, "gates") else {},
-                        "steps": step, "val_ce": v}, OUT)
+                        "steps": step, "val_ce": v}, a.out)
     print(json.dumps({"stage": "final", "steps": a.steps,
                       "elapsed_s": round(time.time() - t0, 1)}), flush=True)
 

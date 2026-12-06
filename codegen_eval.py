@@ -96,8 +96,8 @@ def window_metrics(model, emb, gate, ids, bidx, mode):
 
 
 @torch.no_grad()
-def prefill(model, bidx, batch=8):
-    ds = PlainDataset(TRAIN, seq_len=1024)
+def prefill(model, bidx, train_dir, batch=8):
+    ds = PlainDataset(train_dir, seq_len=1024)
     for i in range(0, len(ds), batch):
         idxs = list(range(i, min(i + batch, len(ds))))
         ids = torch.from_numpy(
@@ -167,6 +167,12 @@ def main():
     ap.add_argument("--ckpt", default="/data/ornith-byte/loom8_v6_clean.pt")
     ap.add_argument("--modes", default="cold,trainidx,streamidx")
     ap.add_argument("--samples", action="store_true")
+    ap.add_argument("--train", default=TRAIN)
+    ap.add_argument("--val", default=VAL)
+    ap.add_argument("--probes", default=PROBES)
+    ap.add_argument("--sample_tag", default="train")
+    ap.add_argument("--sample_n", type=int, default=1)
+    ap.add_argument("--sample_len", type=int, default=220)
     a = ap.parse_args()
 
     model, ck = load_model(a.ckpt)
@@ -178,8 +184,8 @@ def main():
     gate.eval()
 
     bidx = ByteIndex(table_bits=TABLE_BITS, device=dev)
-    n_train = prefill(model, bidx)
-    va = PlainDataset(VAL, seq_len=1024)
+    n_train = prefill(model, bidx, a.train)
+    va = PlainDataset(a.val, seq_len=1024)
     print(json.dumps({"stage": "setup", "train_windows": n_train,
                       "val_windows": len(va), "ckpt": a.ckpt}), flush=True)
 
@@ -212,8 +218,8 @@ def main():
                if tot["prec_n"] else None}
         print(json.dumps(rec), flush=True)
 
-    probes = json.load(open(PROBES))
-    for tag in ("train", "val"):
+    probes = json.load(open(a.probes))
+    for tag in probes:
         for p in probes[tag]:
             row = {"stage": "probe", "set": tag, "name": p["name"]}
             for mode in a.modes.split(","):
@@ -224,15 +230,16 @@ def main():
             print(json.dumps(row), flush=True)
 
     if a.samples:
-        for tag in ("train", "val"):
-            p = probes[tag][0]
-            for mode in ("cold", "trainidx"):
+        for p in probes.get(a.sample_tag, [])[:a.sample_n]:
+            for mode in (m for m in a.modes.split(",") if m in ("cold",
+                                                                "trainidx")):
                 s = greedy_sample(model, emb, gate,
                                   bidx if mode != "cold" else None,
-                                  p["prefix"].encode(), 220, mode)
-                print(json.dumps({"stage": "sample", "set": tag, "mode": mode,
+                                  p["prefix"].encode(), a.sample_len, mode)
+                print(json.dumps({"stage": "sample", "set": a.sample_tag,
+                                  "mode": mode,
                                   "name": p["name"], "text": s.decode(
-                                      errors="replace")[:400]}), flush=True)
+                                      errors="replace")[:600]}), flush=True)
 
 
 if __name__ == "__main__":
