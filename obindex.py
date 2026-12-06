@@ -174,16 +174,25 @@ class ByteIndexV2:
         return int((self.fp != -1).sum().item())
 
 
-def prefill_v2(model, bidx, train_dir, batch=8, tile=None):
+def prefill_v2(model, bidx, train_dir, batch=8, tile=None, reverse=False):
     """Stream a plain corpus through the index: keys stored at tile ends
     (causal within each window), contexts = the ctx bytes ending right
-    where the key begins."""
+    where the key begins.
+
+    reverse=True streams the corpus back-to-front, so for keys shared by
+    the app and the framework the LAST stores are the app's - with the
+    last-C eviction the app wins the contested slots instead of being
+    evicted by the 28:1 framework volume.
+    """
     import textshards
     tile = tile or model.tile
     k, ctx = bidx.k, bidx.ctx
     ds = textshards.PlainDataset(train_dir, seq_len=1024)
     n = len(ds)
-    for i in range(0, n, batch):
+    starts = list(range(0, n, batch))
+    if reverse:
+        starts = starts[::-1]
+    for i in starts:
         j = min(i + batch, n)
         ids = torch.stack([torch.as_tensor(ds[t][0]) for t in range(i, j)]).to(bidx.device)
         B, T = ids.shape
