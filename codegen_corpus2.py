@@ -125,10 +125,13 @@ NEW_EPS = [
 def main():
     n_tr, meta_tr = write_shards(TRAIN, app_train + fw_train)
     n_va, meta_va = write_shards(VAL, app_val + fw_val)
+    n_fu, meta_fu = write_shards(OUT / "fa-full", app_files + fw_files)
     print(json.dumps({"stage": "shards", "train_files": n_tr,
                       "train_positions": meta_tr.get("positions"),
                       "val_files": n_va,
                       "val_positions": meta_va.get("positions"),
+                      "full_files": n_fu,
+                      "full_positions": meta_fu.get("positions"),
                       "app_train": app_train, "app_val": app_val}))
 
     probes = {"train": [], "val": [], "newep": []}
