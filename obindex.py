@@ -17,12 +17,15 @@ V2 mechanism:
   candidate by live pre-context byte equality and returns the best, so
   the copy follows the page that looks like the one being written.
 """
+import os
 import sys
 
 import torch
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/rebar")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/rebar/research")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REBAR = os.path.join(HERE, os.pardir, "rebar")
+sys.path.insert(0, REBAR)
+sys.path.insert(0, os.path.join(REBAR, "research"))
 
 P = (1 << 61) - 1
 B = 131

@@ -9,7 +9,8 @@ The model itself and the personal-tool organ live in **`../rebar/`**
 single seam: it resolves `../rebar` and `../rebar/research` (where
 `textshards` lives) plus `~/Documents/GitHub/eclipse/src` (for
 `byte_agent`) and re-exports the model, the copy machinery, and the
-`textshards` loaders, so a core change lands in one place.
+`textshards` loaders, so a core change lands in one place. The
+architecture of record is `docs/ARCHITECTURE.md`.
 
 The core is **v7**: `Rebar7` folds the copy gate into the model
 (`../rebar/v7.py`) and one checkpoint (`/data/ornith-byte/rebar8_v7.pt`)
@@ -29,6 +30,7 @@ wrapper's results.
 |---|---|
 | `core.py` | The single seam onto the v7 core: `load_model` (v7 checkpoint = base + gate, v6 checkpoint = clean base), `load_gate`, the copyfix2 machinery, the `textshards` loaders |
 | `test_core.py` | Core smoke test: v7 loads base + trained gate from one checkpoint, v6 leaves the gate at identity, sub-chunk timing hits a within-tile repeat the tile-timing wrapper cannot |
+| `test_sync.py` | Drift guard: the decoder copy matches the base body byte-for-byte, and every seam export resolves |
 | `rebarloop_fast.py` | The new decoder, copied from the standard branch: static-shape graphed byte loop (`FastLoop`) with ring KV, masked 64-slot bank, and the copy gate live — 9.5e-06 from the eager reference, ~10.6 ms/step at ctx 96 |
 | `decode7.py` | Simple no-cache v7 decoder CLI: greedy/top-k generation through `core.decode` with the streaming copy index carried across steps |
 | `codegen_corpus.py` / `codegen_corpus2.py` / `codegen_corpus3.py` | Corpus builders v1-v3 (v3 is venv-inclusive: the FastAPI app plus its installed dependencies) |
