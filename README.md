@@ -28,6 +28,8 @@ wrapper's results.
 |---|---|
 | `core.py` | The single seam onto the v7 core: `load_model` (v7 checkpoint = base + gate, v6 checkpoint = clean base), `load_gate`, the copyfix2 machinery, the `textshards` loaders |
 | `test_core.py` | Core smoke test: v7 loads base + trained gate from one checkpoint, v6 leaves the gate at identity, sub-chunk timing hits a within-tile repeat the tile-timing wrapper cannot |
+| `loomloop_fast.py` | The new decoder, copied from the standard branch: static-shape graphed byte loop (`FastLoop`) with ring KV, masked 64-slot bank, and the copy gate live — 9.5e-06 from the eager reference, ~10.6 ms/step at ctx 96 |
+| `decode7.py` | Simple no-cache v7 decoder CLI: greedy/top-k generation through `core.decode` with the streaming copy index carried across steps |
 | `codegen_corpus.py` / `codegen_corpus2.py` / `codegen_corpus3.py` | Corpus builders v1-v3 (v3 is venv-inclusive: the FastAPI app plus its installed dependencies) |
 | `build_probes3.py`, `codegen_probes2.py` | Probe battery builders/definitions |
 | `codegen_samples_to_jsonl.py` | Renders generated samples to JSONL |

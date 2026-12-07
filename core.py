@@ -21,6 +21,10 @@ so a core change lands in one place instead of in every script:
     batteries (``widen_test``, ``mem_tokens``) that must not carry copy
     parameters.
   * ``textshards`` — the shard loaders the corpora are read with.
+  * ``loomloop_fast`` (``FastLoop``, re-exported through this seam) — the
+    static-shape graphed decode loop, copied from the standard branch;
+    and ``decode()`` — the simple no-cache v7 decode loop (the
+    ``decode7`` path) used by this branch's decoder entry point.
 
 Checkpoints: v7 checkpoints load fully (gate included); v6-format
 checkpoints (``loom8_v6_clean.pt`` and the codegen SFT outputs) load the
@@ -41,6 +45,9 @@ from copyfix2 import (ByteIndex, CopyGate, farcopy_stream,  # noqa: E402
 from textshards import PlainDataset, PlainWriter  # noqa: E402
 from v6 import Loom6  # noqa: E402
 from v7 import Loom7  # noqa: E402
+from loomloop import LoomLoop  # noqa: E402
+from v5 import Loom5  # noqa: E402
+from byte_agent.shards import TargetDataset  # noqa: E402
 
 DATA_ROOT = "/data/ornith-byte"
 GATE_CKPT = os.path.join(DATA_ROOT, "loom8_copygate2.pt")   # streaming timing
@@ -50,9 +57,10 @@ V6_CKPT = os.path.join(DATA_ROOT, "loom8_v6_clean.pt")
 
 __all__ = [
     "ByteIndex", "CopyGate", "DATA_ROOT", "GATE_CKPT", "GATE_CKPT_V1",
-    "Loom6", "Loom7", "PlainDataset", "PlainWriter", "V6_CKPT", "V7_CKPT",
-    "farcopy_stream", "load_gate", "load_model", "mixed_lp_full",
-    "mixed_log_probs", "mqar_stream", "stream_hits",
+    "Loom5", "Loom6", "Loom7", "LoomLoop", "PlainDataset", "PlainWriter",
+    "TargetDataset", "V6_CKPT", "V7_CKPT", "decode", "farcopy_stream",
+    "load_gate", "load_model", "mixed_lp_full", "mixed_log_probs",
+    "mqar_stream", "stream_hits",
 ]
 
 
@@ -103,3 +111,41 @@ def load_gate(model, path=None):
     gate = model.copy_gate
     gate.eval()
     return gate
+
+
+def decode(model, ids, n, topk=0, temperature=0.9, index=None, stop=None):
+    """Autoregressive byte decode with the copy gate live — the v7 decoder.
+
+    ``ids`` is a 1-D tensor of prompt bytes. A streaming ``ByteIndex``
+    carries across steps, so anything the model repeats from the prompt
+    (or from its own earlier output) can be written back verbatim through
+    the gate. No KV cache: the prefix is recomputed every step, which is
+    fine to a few thousand bytes. ``stop`` halts before appending that
+    byte value (e.g. 256, the document boundary).
+
+    Returns ``(generated, hits)``: the new byte ids (values >= 256 are
+    boundary markers, printed as ``[b]``) and how many prediction
+    positions had a copy hit.
+    """
+    dev = str(ids.device)
+    bidx = index if index is not None else ByteIndex(table_bits=16,
+                                                     device=dev)
+    out = [int(b) for b in ids.tolist()]
+    hits = 0
+    with torch.no_grad():
+        for _ in range(n):
+            t = torch.tensor(out, dtype=torch.long, device=ids.device)
+            lp, h = model.forward_mixed(t[None], ids_cpu=t,
+                                        byte_index=bidx)
+            last = lp[0, -1]
+            if topk > 0:
+                top = torch.topk(last, topk)
+                probs = torch.softmax(top.values / temperature, -1)
+                nxt = int(top.indices[torch.multinomial(probs, 1)])
+            else:
+                nxt = int(last.argmax())
+            hits += int(h[0, -1]) if h is not None else 0
+            if stop is not None and nxt == stop:
+                break
+            out.append(nxt)
+    return out[len(ids):], hits
