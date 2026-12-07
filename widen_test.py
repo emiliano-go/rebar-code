@@ -29,6 +29,7 @@ Run: venv python widen_test.py --steps 1200
 """
 import argparse
 import json
+import os
 import sys
 import time
 
@@ -36,10 +37,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# the gate-less base: this battery must not carry copy parameters
+from core import Loom6  # noqa: E402
 from byte_agent.shards import TargetDataset  # noqa: E402
-from v6 import Loom6  # noqa: E402
 
 dev = "cuda"
 CKPT = "/data/ornith-byte/loom8_v6_clean.pt"

@@ -1,11 +1,11 @@
+import os
 import sys
+
 import torch
 
-HERE = "/home/eclipse/Documents/GitHub/loom-code"
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
+HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from runcopyfix import load_model  # noqa: E402
+from core import load_model  # noqa: E402
 from obindex import ByteIndexV2, key_hashes, prefill_v2  # noqa: E402
 
 dev = "cuda"

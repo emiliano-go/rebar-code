@@ -20,9 +20,8 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
-from textshards import PlainWriter  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from core import PlainWriter  # noqa: E402
 
 SRC = Path("/home/eclipse/Documents/GitHub/harness")
 OUT = Path("/data/ornith-byte/plain")

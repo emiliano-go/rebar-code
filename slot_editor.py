@@ -21,18 +21,16 @@ Run: venv python slot_editor.py --out /data/ornith-byte/runs/slots.txt
 import argparse
 import ast
 import json
+import os
 import re
 import sys
 
 import torch
 import torch.nn.functional as F
 
-HERE = "/home/eclipse/Documents/GitHub/loom-code"
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
+HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from runcopyfix import load_model  # noqa: E402
-from copyfix import CopyGate, mixed_log_probs  # noqa: E402
+from core import load_gate, load_model  # noqa: E402
 from obindex import ByteIndexV2, key_hashes, prefill_v2  # noqa: E402
 
 dev = "cuda"
@@ -216,10 +214,7 @@ def main():
 
     model, _ = load_model(a.ckpt)
     emb = model.emb.weight.detach()
-    gk = torch.load(GATE_CKPT, map_location=dev, weights_only=False)
-    gate = CopyGate(d_emb=128).to(dev)
-    gate.load_state_dict(gk["gate"] if "gate" in gk else gk)
-    gate.eval()
+    gate = load_gate(model, GATE_CKPT)
     idx = ByteIndexV2(table_bits=20, k=8, cands=16, ctx=16, device=dev)
     n = prefill_v2(model, idx, FA_FULL, batch=8, reverse=True)
     print(json.dumps({"stage": "prefill", "windows": n}), flush=True)

@@ -20,17 +20,16 @@ Run: python codegen_eval.py [--ckpt ...] [--sft] [--samples]
 """
 import argparse
 import json
+import os
 import sys
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
-from textshards import PlainDataset  # noqa: E402
-from copyfix import ByteIndex, CopyGate, stream_hits, mixed_log_probs  # noqa: E402
-from runcopyfix import load_model  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from core import (ByteIndex, PlainDataset, load_gate, load_model,  # noqa: E402
+                  mixed_log_probs, stream_hits)
 
 dev = "cuda"
 TABLE_BITS = 21          # 2M slots for ~640K train 8-grams: no overwrite loss
@@ -178,10 +177,7 @@ def main():
     model, ck = load_model(a.ckpt)
     model.eval()
     emb = model.emb.weight.detach()
-    gate = CopyGate(d_emb=128).to(dev)
-    gate.load_state_dict(torch.load(GATE_CKPT, map_location=dev,
-                                    weights_only=False)["gate"])
-    gate.eval()
+    gate = load_gate(model, GATE_CKPT)
 
     bidx = ByteIndex(table_bits=TABLE_BITS, device=dev)
     n_train = prefill(model, bidx, a.train)

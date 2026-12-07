@@ -1,25 +1,19 @@
+import os
 import sys
 
 import torch
 import torch.nn.functional as F
 
-HERE = "/home/eclipse/Documents/GitHub/loom-code"
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
+HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from runcopyfix import load_model  # noqa: E402
-from copyfix import CopyGate  # noqa: E402
+from core import load_gate, load_model  # noqa: E402
 from obindex import ByteIndexV2, key_hashes, prefill_v2  # noqa: E402
 from slot_editor import slice_lines, APP  # noqa: E402
 
 dev = "cuda"
 model, _ = load_model("/data/ornith-byte/runs/codegen_fa_bal.pt")
 emb = model.emb.weight.detach()
-gk = torch.load("/data/ornith-byte/loom8_copygate.pt", map_location=dev,
-                weights_only=False)
-gate = CopyGate(d_emb=128).to(dev)
-gate.load_state_dict(gk["gate"] if "gate" in gk else gk)
-gate.eval()
+gate = load_gate(model)
 idx = ByteIndexV2(table_bits=20, k=8, cands=16, ctx=16, device=dev)
 prefill_v2(model, idx, "/data/ornith-byte/plain/fa-full", batch=8, reverse=True)
 

@@ -4,8 +4,8 @@ signal instead of 1/28 by volume (measured imbalance, 06/12/26)."""
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
-from textshards import PlainWriter
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from core import PlainWriter
 
 APP = Path("/home/eclipse/Documents/GitHub/ego-backdoor")
 VSP = APP / "venv/lib/python3.12/site-packages"

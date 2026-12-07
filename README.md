@@ -5,15 +5,29 @@ Codebase-conditioned generation over the LOOM byte model: teaching the
 on a real repository, and measuring every wall it hits.
 
 The model itself and the personal-tool organ live in **`../loom/`**
-(the standard branch). This repo depends on it: every script puts
-`../loom` on `sys.path` for `v6`, `copyfix`, `runcopyfix`, and
-`textshards`, and `~/Documents/GitHub/eclipse/src` for the
-`byte_agent` package.
+(the standard branch). Scripts import the core through **`core.py`**, the
+single seam: it resolves `../loom` plus `~/Documents/GitHub/eclipse/src`
+(for `byte_agent`) and re-exports the model, the copy machinery, and the
+`textshards` loaders, so a core change lands in one place.
+
+The core is **v7**: `Loom7` folds the copy gate into the model
+(`../loom/v7.py`) and one checkpoint (`/data/ornith-byte/loom8_v7.pt`)
+carries base + gate in a single state dict. The copy machinery is
+**copyfix2** — streaming sub-chunk retrieval, so a repeat whose source
+sits in the same 64-byte tile now hits. The gate module and the mixing
+math are byte-identical to the old `copyfix.py`; the timing change moves
+hit-dependent numbers, so re-measure rather than inherit the old
+wrapper's results.
+
+`widen_test.py` and `mem_tokens.py` deliberately stay on the gate-less
+`Loom6`: their batteries must not carry copy parameters.
 
 ## File roles
 
 | File | Role |
 |---|---|
+| `core.py` | The single seam onto the v7 core: `load_model` (v7 checkpoint = base + gate, v6 checkpoint = clean base), `load_gate`, the copyfix2 machinery, the `textshards` loaders |
+| `test_core.py` | Core smoke test: v7 loads base + trained gate from one checkpoint, v6 leaves the gate at identity, sub-chunk timing hits a within-tile repeat the tile-timing wrapper cannot |
 | `codegen_corpus.py` / `codegen_corpus2.py` / `codegen_corpus3.py` | Corpus builders v1-v3 (v3 is venv-inclusive: the FastAPI app plus its installed dependencies) |
 | `build_probes3.py`, `codegen_probes2.py` | Probe battery builders/definitions |
 | `codegen_samples_to_jsonl.py` | Renders generated samples to JSONL |
@@ -45,6 +59,11 @@ The model itself and the personal-tool organ live in **`../loom/`**
   (ARMT-style) as the attempt to break the reach wall. Measured run:
   `/data/ornith-byte/loom8_mem16.pt`.
 
+The numbers above were measured on the old tile-timing wrapper. Under the
+v7 / copyfix2 core the retrieval machinery differs (within-tile repeats at
+distance ≥ 16 bytes now hit), so they are the historical baseline to
+re-measure, not current outputs.
+
 ## Running
 
 ```bash
@@ -62,5 +81,7 @@ class). The SFT/eval line starts from the base checkpoint
 ## History
 
 The seven original commits (corpus v1 through `mem_tokens`) are
-preserved; this README and the path updates to the consolidated
-`../loom` location are the eighth.
+preserved; the README and the path updates to the consolidated `../loom`
+location are the eighth. The migration onto the v7 core through
+`core.py` (one checkpoint carrying base + gate, copyfix2 timing) is the
+ninth.

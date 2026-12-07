@@ -1,0 +1,105 @@
+"""Single seam onto the LOOM core the codegen branch builds on.
+
+The core lives in ``../loom`` (the standard branch) and is imported here,
+so a core change lands in one place instead of in every script:
+
+  * ``Loom7`` (``v7.py``) — the base byte model with the copy gate folded
+    in as an ``nn.Module``. ONE checkpoint (``loom8_v7.pt``) carries base
+    + gate in a single state dict; ``forward_mixed()`` does streaming
+    retrieval, gating and exact log-space mixing in-model, while
+    ``forward()`` keeps the ``Loom6`` contract (plain logits) so every
+    older eval still runs unchanged.
+  * ``copyfix2`` — the streaming copy machinery ``Loom7`` is built on:
+    ``ByteIndex``, ``CopyGate``, ``stream_hits`` (sub-chunk store/retrieve
+    timing), the exact mixing helpers, and the farcopy/mqar stream
+    builders. The gate module and the mixing math are byte-identical to
+    the old ``copyfix.py``; the difference is retrieval timing
+    (within-tile repeats at distance >= 16 bytes now hit). Hit-dependent
+    numbers measured on the old tile-timing wrapper therefore SHIFT —
+    re-measure, do not inherit.
+  * ``Loom6`` — the gate-less base, re-exported for the architecture
+    batteries (``widen_test``, ``mem_tokens``) that must not carry copy
+    parameters.
+  * ``textshards`` — the shard loaders the corpora are read with.
+
+Checkpoints: v7 checkpoints load fully (gate included); v6-format
+checkpoints (``loom8_v6_clean.pt`` and the codegen SFT outputs) load the
+base and leave the gate at its zero-init identity, which is the clean
+base — attach a trained gate with ``load_gate()``.
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, os.pardir, "loom"))
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
+
+import torch  # noqa: E402
+from copyfix2 import (ByteIndex, CopyGate, farcopy_stream,  # noqa: E402
+                      mixed_lp_full, mixed_log_probs, mqar_stream,
+                      stream_hits)
+from textshards import PlainDataset, PlainWriter  # noqa: E402
+from v6 import Loom6  # noqa: E402
+from v7 import Loom7  # noqa: E402
+
+DATA_ROOT = "/data/ornith-byte"
+GATE_CKPT = os.path.join(DATA_ROOT, "loom8_copygate2.pt")   # streaming timing
+GATE_CKPT_V1 = os.path.join(DATA_ROOT, "loom8_copygate.pt")  # tile timing
+V7_CKPT = os.path.join(DATA_ROOT, "loom8_v7.pt")
+V6_CKPT = os.path.join(DATA_ROOT, "loom8_v6_clean.pt")
+
+__all__ = [
+    "ByteIndex", "CopyGate", "DATA_ROOT", "GATE_CKPT", "GATE_CKPT_V1",
+    "Loom6", "Loom7", "PlainDataset", "PlainWriter", "V6_CKPT", "V7_CKPT",
+    "farcopy_stream", "load_gate", "load_model", "mixed_lp_full",
+    "mixed_log_probs", "mqar_stream", "stream_hits",
+]
+
+
+def _default_dev(dev):
+    if dev is not None:
+        return dev
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def load_model(ckpt, dev=None):
+    """Load the core model (``Loom7``) from a checkpoint.
+
+    Returns ``(model, ck)``. A v7 checkpoint loads base + gate together; a
+    v6 checkpoint loads the base and leaves ``model.copy_gate`` at its
+    zero-init identity (gate off). The model comes back in eval mode with
+    parameters frozen — trainers re-enable what they need.
+    """
+    dev = _default_dev(dev)
+    ck = torch.load(ckpt, map_location=dev, weights_only=False)
+    kw = ck.get("arm_kw", dict(levels=4, gdn2=True, use_index=True,
+                               exact_every=4, moe=True, zp=True))
+    m = Loom7(d=128, layers=8, **kw).to(dev)
+    sd = {k: v for k, v in ck["model"].items() if k in m.state_dict()}
+    m.load_state_dict(sd, strict=False)
+    if hasattr(m, "gates") and "gates" in ck:
+        for n, v in ck["gates"].items():
+            if n in m.gates.names:
+                m.gates.open_(n, value=v)
+    m.eval()
+    for p in m.parameters():
+        p.requires_grad_(False)
+    return m, ck
+
+
+def load_gate(model, path=None):
+    """Attach a trained copy gate to ``model.copy_gate`` and return it.
+
+    ``path`` defaults to the streaming-timing gate (``loom8_copygate2.pt``,
+    trained under ``copyfix2``'s sub-chunk hits), falling back to the v1
+    tile-timing gate. Accepts ``{"gate": sd}`` or a bare state dict.
+    """
+    if path is None:
+        path = GATE_CKPT if os.path.exists(GATE_CKPT) else GATE_CKPT_V1
+    dev = next(model.parameters()).device
+    gk = torch.load(path, map_location=dev, weights_only=False)
+    sd = gk["gate"] if isinstance(gk, dict) and "gate" in gk else gk
+    model.load_trained_gate(sd)
+    gate = model.copy_gate
+    gate.eval()
+    return gate

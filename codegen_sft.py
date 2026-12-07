@@ -9,12 +9,15 @@ Same loop as xcode.py (one forward, CE on next symbol, organ index off so
 the weight signal is not confounded with the retrieval mechanism), but
 starting from loom8_v6_clean.pt with the full v6 arm and its trained gates.
 
-Save format matches runcopyfix.load_model exactly.
+Save format matches core.load_model exactly (v7: base + gate in one
+state dict; the SFT loss never touches the gate, so its params stay at
+the zero-init identity).
 
 Run: python codegen_sft.py [--steps 2000] [--lr 6e-5]
 """
 import argparse
 import json
+import os
 import sys
 import time
 
@@ -22,10 +25,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
-from textshards import PlainDataset  # noqa: E402
-from runcopyfix import load_model  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from core import PlainDataset, load_model  # noqa: E402
 
 dev = "cuda"
 VOCAB = 260

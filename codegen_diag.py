@@ -1,15 +1,14 @@
 """Instrumented greedy generation: watch hits, gate, and copy decisions byte by byte."""
 import json
+import os
 import sys
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom-code")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import torch
 import torch.nn.functional as F
 
 from codegen_eval import (forward_logits, retrieve_hits, prefill, load_model, dev)
-from textshards import PlainDataset
-from copyfix import ByteIndex, CopyGate
+from core import ByteIndex, PlainDataset, load_gate
 
 CKPT = sys.argv[sys.argv.index("--ckpt") + 1] if "--ckpt" in sys.argv \
     else "/data/ornith-byte/runs/codegen_sft.pt"
@@ -23,10 +22,7 @@ PROBES = json.load(open("/data/ornith-byte/plain/fa-probes.json"))
 model, _ck = load_model(CKPT)
 model.eval()
 emb = model.emb.weight.detach()
-gate = CopyGate(d_emb=128).to(dev)
-gate.load_state_dict(torch.load(GATE, map_location=dev,
-                                weights_only=False)["gate"])
-gate.eval()
+gate = load_gate(model, GATE)
 
 bidx = ByteIndex(table_bits=21, device=dev)
 prefill(model, bidx, FULL, batch=8)

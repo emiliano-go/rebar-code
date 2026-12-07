@@ -11,31 +11,22 @@ should follow the page that looks like the one being written.
 """
 import argparse
 import json
+import os
 import sys
 
 import torch
 import torch.nn.functional as F
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom-code")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import runcopyfix
-from copyfix import CopyGate, mixed_log_probs
+from core import load_gate, load_model
 from obindex import ByteIndexV2, key_hashes, prefill_v2
 
 CKPT = "/data/ornith-byte/runs/codegen_sft.pt"
-GATE = "/data/ornith-byte/loom8_copygate.pt"
+GATE = "/data/ornith-byte/loom8_copygate2.pt"
 TRAIN = "/data/ornith-byte/plain/fa-full"
 PROBES = "/data/ornith-byte/plain/fa-probes.json"
 DEV = "cuda"
-
-
-def load_gate(dev):
-    g = CopyGate().to(dev)
-    g.load_state_dict(torch.load(GATE, map_location=dev,
-                                 weights_only=False)["gate"])
-    g.eval()
-    return g
 
 
 def query_last(ix, seq):
@@ -112,9 +103,9 @@ def main():
     a = ap.parse_args()
 
     torch.manual_seed(0)
-    model, _ck = runcopyfix.load_model(a.ckpt)
+    model, _ck = load_model(a.ckpt)
     model.eval()
-    gate = load_gate(DEV)
+    gate = load_gate(model, GATE)
     emb = model.emb.weight.detach()
 
     ix = ByteIndexV2(table_bits=a.table_bits, k=a.k, cands=a.cands,
