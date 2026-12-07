@@ -1,9 +1,9 @@
 import sys
 import torch
 
-HERE = "/home/eclipse/Documents/GitHub/research/investigate-if-this-model-is-viable/codegen"
+HERE = "/home/eclipse/Documents/GitHub/loom-code"
 sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/research/investigate-if-this-model-is-viable/loom")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
 sys.path.insert(0, HERE)
 from runcopyfix import load_model  # noqa: E402
 from obindex import ByteIndexV2, key_hashes, prefill_v2  # noqa: E402

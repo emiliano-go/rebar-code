@@ -3,8 +3,8 @@ import sys
 
 import torch
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/research/investigate-if-this-model-is-viable/loom")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/research/investigate-if-this-model-is-viable/codegen")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom-code")
 
 from obindex import ByteIndexV2, key_hashes, ctx_hashes, P, B
 

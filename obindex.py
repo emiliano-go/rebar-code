@@ -21,7 +21,7 @@ import sys
 
 import torch
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/research/investigate-if-this-model-is-viable/loom")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
 
 P = (1 << 61) - 1
 B = 131

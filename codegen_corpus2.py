@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/research/investigate-if-this-model-is-viable/loom")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
 from textshards import PlainWriter  # noqa: E402
 
 APP = Path("/home/eclipse/Documents/GitHub/ego-backdoor")

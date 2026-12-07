@@ -4,7 +4,7 @@ signal instead of 1/28 by volume (measured imbalance, 06/12/26)."""
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/research/investigate-if-this-model-is-viable/loom")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
 from textshards import PlainWriter
 
 APP = Path("/home/eclipse/Documents/GitHub/ego-backdoor")

@@ -27,9 +27,9 @@ import sys
 import torch
 import torch.nn.functional as F
 
-HERE = "/home/eclipse/Documents/GitHub/research/investigate-if-this-model-is-viable/codegen"
+HERE = "/home/eclipse/Documents/GitHub/loom-code"
 sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/research/investigate-if-this-model-is-viable/loom")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
 sys.path.insert(0, HERE)
 from runcopyfix import load_model  # noqa: E402
 from copyfix import CopyGate, mixed_log_probs  # noqa: E402
