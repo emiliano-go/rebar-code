@@ -21,7 +21,7 @@ import sys
 
 import torch
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/rebar")
 
 P = (1 << 61) - 1
 B = 131

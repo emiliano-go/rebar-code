@@ -1,7 +1,7 @@
 """Core smoke test: the seam loads the new core and the core runs.
 
 Proves, with no corpus and no big prefill:
-  1. ``core.load_model(loom8_v7.pt)`` loads base + TRAINED gate from one
+  1. ``core.load_model(rebar8_v7.pt)`` loads base + TRAINED gate from one
      state dict;
   2. a v6-format checkpoint loads into the same model with the gate at
      its zero-init identity (the clean base);
@@ -36,7 +36,7 @@ def main():
     dev = "cpu"
 
     m7, _ = core.load_model(core.V7_CKPT, dev=dev)
-    gate("v7 checkpoint builds Loom7", type(m7).__name__ == "Loom7",
+    gate("v7 checkpoint builds Rebar7", type(m7).__name__ == "Rebar7",
          type(m7).__name__)
     gw = float(m7.copy_gate.net[2].weight.abs().sum())
     gate("v7 checkpoint carries a trained gate", gw > 0.0, gw)

@@ -1,6 +1,6 @@
 """Static-shape graphed decode loop.
 
-Three changes over loomloop.py, all shape-static so the step can be captured:
+Three changes over rebarloop.py, all shape-static so the step can be captured:
 
 1. Ring-buffer KV. The attended set for byte p is exactly the last
    (128 + p % 64) bytes plus itself: the last 128 bytes of completed tiles and
@@ -28,7 +28,7 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from core import (ByteIndex, Loom5, Loom6, Loom7, LoomLoop,  # noqa: E402
+from core import (ByteIndex, Rebar5, Rebar6, Rebar7, RebarLoop,  # noqa: E402
                   TargetDataset)
 
 dev = "cuda"
@@ -128,7 +128,7 @@ class FastLoop:
         return out
 
     def _block(self, li, blk, x):
-        """LoomBlock5 at T=1: gated bank, MLP always, gated pool on top."""
+        """RebarBlock5 at T=1: gated bank, MLP always, gated pool on top."""
         gb = self.gates.get("bank", 0.0)
         gm = self.gates.get("moe", 0.0)
         B, H, hd = self.B, self.H, self.hd
@@ -185,7 +185,7 @@ class FastLoop:
                                          m.emb.weight)[:, 0].float(), -1)
         live = self.hit_t.squeeze(-1) > 0
         if getattr(m, "copy_gate", None) is None:
-            # Loom6 arms have no in-model copy gate: the base distribution is
+            # Rebar6 arms have no in-model copy gate: the base distribution is
             # the whole answer, and mixing in a gate that does not exist would
             # silently invent a copy path the model never learned.
             return base_lp
@@ -381,13 +381,13 @@ class FastLoop:
         return lp
 
 
-def load_model(path="/data/ornith-byte/loom8_v7.pt"):
+def load_model(path="/data/ornith-byte/rebar8_v7.pt"):
     ck = torch.load(path, map_location=dev, weights_only=False)
-    # The checkpoint names its own architecture: Loom6 arms carry `overrides`
-    # and no arm_kw, Loom7 arms carry arm_kw. Reading the arch from the file is
+    # The checkpoint names its own architecture: Rebar6 arms carry `overrides`
+    # and no arm_kw, Rebar7 arms carry arm_kw. Reading the arch from the file is
     # the difference between loading final_ts.pt and a KeyError.
-    cls = {"Loom6": Loom6, "Loom5": Loom5, "Loom7": Loom7}.get(
-        ck.get("arch", "Loom7"), Loom7)
+    cls = {"Rebar6": Rebar6, "Rebar5": Rebar5, "Rebar7": Rebar7}.get(
+        ck.get("arch", "Rebar7"), Rebar7)
     kw = dict(ck.get("arm_kw") or ck.get("overrides") or {})
     # tile is not a defaultable detail: it sets the exact-attention band
     # geometry, so a loader that guesses it wrong yields a model that is
@@ -432,7 +432,7 @@ def main():
     stream = torch.as_tensor(va[0][0])[:a.ctx].tolist()
 
     if a.verify:
-        ref = LoomLoop(model)
+        ref = RebarLoop(model)
         l1 = None
         for b in stream:
             l1 = ref.step(b)

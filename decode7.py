@@ -1,13 +1,13 @@
-"""LOOM v7 writes: autoregressive generation with the copy gate live.
+"""REBAR v7 writes: autoregressive generation with the copy gate live.
 
-Ported from loom/decode7.py onto the codegen seam: the model loads through
+Ported from rebar/decode7.py onto the codegen seam: the model loads through
 core.load_model (a v7 checkpoint carries base + gate together), decoding
 runs through core.decode (the streaming ByteIndex carries across steps, so
 anything the model repeats from the prompt or from its own earlier output
 can be written back verbatim through the gate). No KV cache -- the prefix
 is recomputed every step, which is fine for demos of a few hundred bytes.
 
-The graphed loop for longer runs is loomloop_fast.FastLoop.
+The graphed loop for longer runs is rebarloop_fast.FastLoop.
 
 Usage: python decode7.py [--ckpt ...] [--corpus ...] [--gen_len 256] [--topk 0]
 """
@@ -24,7 +24,7 @@ from core import TargetDataset, decode, load_model  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", default="/data/ornith-byte/loom8_v7.pt")
+    ap.add_argument("--ckpt", default="/data/ornith-byte/rebar8_v7.pt")
     ap.add_argument("--corpus", default="/data/ornith-byte/targets/val-full")
     ap.add_argument("--prompt_doc", type=int, default=0)
     ap.add_argument("--prompt_len", type=int, default=128)

@@ -36,7 +36,7 @@ from obindex import ByteIndexV2, key_hashes, prefill_v2  # noqa: E402
 dev = "cuda"
 APP = "/home/eclipse/Documents/GitHub/ego-backdoor/main.py"
 FA_FULL = "/data/ornith-byte/plain/fa-full"
-GATE_CKPT = "/data/ornith-byte/loom8_copygate.pt"
+GATE_CKPT = "/data/ornith-byte/rebar8_copygate.pt"
 
 
 def slice_lines(path, a, b):

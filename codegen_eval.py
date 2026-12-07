@@ -33,7 +33,7 @@ from core import (ByteIndex, PlainDataset, load_gate, load_model,  # noqa: E402
 
 dev = "cuda"
 TABLE_BITS = 21          # 2M slots for ~640K train 8-grams: no overwrite loss
-GATE_CKPT = "/data/ornith-byte/loom8_copygate.pt"
+GATE_CKPT = "/data/ornith-byte/rebar8_copygate.pt"
 TRAIN = "/data/ornith-byte/plain/harness-train"
 VAL = "/data/ornith-byte/plain/harness-val"
 PROBES = "/data/ornith-byte/plain/harness-probes.json"
@@ -163,7 +163,7 @@ def greedy_sample(model, emb, gate, bidx, prefix, n_bytes=220, mode="trainidx"):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", default="/data/ornith-byte/loom8_v6_clean.pt")
+    ap.add_argument("--ckpt", default="/data/ornith-byte/rebar8_v6_clean.pt")
     ap.add_argument("--modes", default="cold,trainidx,streamidx")
     ap.add_argument("--samples", action="store_true")
     ap.add_argument("--train", default=TRAIN)

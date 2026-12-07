@@ -7,8 +7,8 @@ join. What was never measured: training WITH the wide window, so the weights
 adapt to it. This script does exactly that.
 
 Design:
-  base  = Loom6 window=128, frozen, loom8_v6_clean.pt (the recorded circuit)
-  wide  = Loom6 window=1024, same weights, ALL params trainable, lr 3e-5
+  base  = Rebar6 window=128, frozen, rebar8_v6_clean.pt (the recorded circuit)
+  wide  = Rebar6 window=1024, same weights, ALL params trainable, lr 3e-5
   streams = 2048 B (supertile forward; rows see anchor-1024 back, so a row in
             tile 1 can see tile 0 start -> distance ~1600 is visible)
   curriculum (per step, batch 4):
@@ -39,18 +39,18 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # the gate-less base: this battery must not carry copy parameters
-from core import Loom6  # noqa: E402
+from core import Rebar6  # noqa: E402
 from byte_agent.shards import TargetDataset  # noqa: E402
 
 dev = "cuda"
-CKPT = "/data/ornith-byte/loom8_v6_clean.pt"
+CKPT = "/data/ornith-byte/rebar8_v6_clean.pt"
 
 
 def build(window, trainable):
     ck = torch.load(CKPT, map_location=dev, weights_only=False)
     kw = ck.get("arm_kw", dict(levels=4, gdn2=True, use_index=True,
                                exact_every=4, moe=True, zp=True))
-    m = Loom6(d=128, layers=8, window=window, **kw).to(dev)
+    m = Rebar6(d=128, layers=8, window=window, **kw).to(dev)
     missing, unexpected = m.load_state_dict(ck["model"], strict=False)
     bad = [k for k in missing if "gates" not in k]
     assert not bad and not unexpected, (bad[:4], unexpected[:4])
@@ -105,7 +105,7 @@ def main():
     ap.add_argument("--batch", type=int, default=4)
     ap.add_argument("--lr", type=float, default=3e-5)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out", default="/data/ornith-byte/runs/loom8_wide1024.pt")
+    ap.add_argument("--out", default="/data/ornith-byte/runs/rebar8_wide1024.pt")
     a = ap.parse_args()
     torch.manual_seed(a.seed)
     rng = np.random.default_rng(a.seed)

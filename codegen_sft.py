@@ -7,7 +7,7 @@ codebase, and does it transfer to held-out files of the same project?
 
 Same loop as xcode.py (one forward, CE on next symbol, organ index off so
 the weight signal is not confounded with the retrieval mechanism), but
-starting from loom8_v6_clean.pt with the full v6 arm and its trained gates.
+starting from rebar8_v6_clean.pt with the full v6 arm and its trained gates.
 
 Save format matches core.load_model exactly (v7: base + gate in one
 state dict; the SFT loss never touches the gate, so its params stay at
@@ -33,7 +33,7 @@ VOCAB = 260
 TRAIN = "/data/ornith-byte/plain/harness-train"
 VAL = "/data/ornith-byte/plain/harness-val"
 OUT = "/data/ornith-byte/runs/codegen_sft.pt"
-CKPT = "/data/ornith-byte/loom8_v6_clean.pt"
+CKPT = "/data/ornith-byte/rebar8_v6_clean.pt"
 
 
 def forward_logits(model, ids):

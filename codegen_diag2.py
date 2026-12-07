@@ -23,7 +23,7 @@ from core import load_gate, load_model
 from obindex import ByteIndexV2, key_hashes, prefill_v2
 
 CKPT = "/data/ornith-byte/runs/codegen_sft.pt"
-GATE = "/data/ornith-byte/loom8_copygate2.pt"
+GATE = "/data/ornith-byte/rebar8_copygate2.pt"
 TRAIN = "/data/ornith-byte/plain/fa-full"
 PROBES = "/data/ornith-byte/plain/fa-probes.json"
 DEV = "cuda"

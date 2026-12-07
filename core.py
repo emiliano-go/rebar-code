@@ -1,15 +1,15 @@
-"""Single seam onto the LOOM core the codegen branch builds on.
+"""Single seam onto the REBAR core the codegen branch builds on.
 
-The core lives in ``../loom`` (the standard branch) and is imported here,
+The core lives in ``../rebar`` (the standard branch) and is imported here,
 so a core change lands in one place instead of in every script:
 
-  * ``Loom7`` (``v7.py``) — the base byte model with the copy gate folded
-    in as an ``nn.Module``. ONE checkpoint (``loom8_v7.pt``) carries base
+  * ``Rebar7`` (``v7.py``) — the base byte model with the copy gate folded
+    in as an ``nn.Module``. ONE checkpoint (``rebar8_v7.pt``) carries base
     + gate in a single state dict; ``forward_mixed()`` does streaming
     retrieval, gating and exact log-space mixing in-model, while
-    ``forward()`` keeps the ``Loom6`` contract (plain logits) so every
+    ``forward()`` keeps the ``Rebar6`` contract (plain logits) so every
     older eval still runs unchanged.
-  * ``copyfix2`` — the streaming copy machinery ``Loom7`` is built on:
+  * ``copyfix2`` — the streaming copy machinery ``Rebar7`` is built on:
     ``ByteIndex``, ``CopyGate``, ``stream_hits`` (sub-chunk store/retrieve
     timing), the exact mixing helpers, and the farcopy/mqar stream
     builders. The gate module and the mixing math are byte-identical to
@@ -17,17 +17,17 @@ so a core change lands in one place instead of in every script:
     (within-tile repeats at distance >= 16 bytes now hit). Hit-dependent
     numbers measured on the old tile-timing wrapper therefore SHIFT —
     re-measure, do not inherit.
-  * ``Loom6`` — the gate-less base, re-exported for the architecture
+  * ``Rebar6`` — the gate-less base, re-exported for the architecture
     batteries (``widen_test``, ``mem_tokens``) that must not carry copy
     parameters.
   * ``textshards`` — the shard loaders the corpora are read with.
-  * ``loomloop_fast`` (``FastLoop``, re-exported through this seam) — the
+  * ``rebarloop_fast`` (``FastLoop``, re-exported through this seam) — the
     static-shape graphed decode loop, copied from the standard branch;
     and ``decode()`` — the simple no-cache v7 decode loop (the
     ``decode7`` path) used by this branch's decoder entry point.
 
 Checkpoints: v7 checkpoints load fully (gate included); v6-format
-checkpoints (``loom8_v6_clean.pt`` and the codegen SFT outputs) load the
+checkpoints (``rebar8_v6_clean.pt`` and the codegen SFT outputs) load the
 base and leave the gate at its zero-init identity, which is the clean
 base — attach a trained gate with ``load_gate()``.
 """
@@ -35,7 +35,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, os.pardir, "loom"))
+sys.path.insert(0, os.path.join(HERE, os.pardir, "rebar"))
 sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
 
 import torch  # noqa: E402
@@ -43,21 +43,21 @@ from copyfix2 import (ByteIndex, CopyGate, farcopy_stream,  # noqa: E402
                       mixed_lp_full, mixed_log_probs, mqar_stream,
                       stream_hits)
 from textshards import PlainDataset, PlainWriter  # noqa: E402
-from v6 import Loom6  # noqa: E402
-from v7 import Loom7  # noqa: E402
-from loomloop import LoomLoop  # noqa: E402
-from v5 import Loom5  # noqa: E402
+from v6 import Rebar6  # noqa: E402
+from v7 import Rebar7  # noqa: E402
+from rebarloop import RebarLoop  # noqa: E402
+from v5 import Rebar5  # noqa: E402
 from byte_agent.shards import TargetDataset  # noqa: E402
 
 DATA_ROOT = "/data/ornith-byte"
-GATE_CKPT = os.path.join(DATA_ROOT, "loom8_copygate2.pt")   # streaming timing
-GATE_CKPT_V1 = os.path.join(DATA_ROOT, "loom8_copygate.pt")  # tile timing
-V7_CKPT = os.path.join(DATA_ROOT, "loom8_v7.pt")
-V6_CKPT = os.path.join(DATA_ROOT, "loom8_v6_clean.pt")
+GATE_CKPT = os.path.join(DATA_ROOT, "rebar8_copygate2.pt")   # streaming timing
+GATE_CKPT_V1 = os.path.join(DATA_ROOT, "rebar8_copygate.pt")  # tile timing
+V7_CKPT = os.path.join(DATA_ROOT, "rebar8_v7.pt")
+V6_CKPT = os.path.join(DATA_ROOT, "rebar8_v6_clean.pt")
 
 __all__ = [
     "ByteIndex", "CopyGate", "DATA_ROOT", "GATE_CKPT", "GATE_CKPT_V1",
-    "Loom5", "Loom6", "Loom7", "LoomLoop", "PlainDataset", "PlainWriter",
+    "Rebar5", "Rebar6", "Rebar7", "RebarLoop", "PlainDataset", "PlainWriter",
     "TargetDataset", "V6_CKPT", "V7_CKPT", "decode", "farcopy_stream",
     "load_gate", "load_model", "mixed_lp_full", "mixed_log_probs",
     "mqar_stream", "stream_hits",
@@ -71,7 +71,7 @@ def _default_dev(dev):
 
 
 def load_model(ckpt, dev=None):
-    """Load the core model (``Loom7``) from a checkpoint.
+    """Load the core model (``Rebar7``) from a checkpoint.
 
     Returns ``(model, ck)``. A v7 checkpoint loads base + gate together; a
     v6 checkpoint loads the base and leaves ``model.copy_gate`` at its
@@ -82,7 +82,7 @@ def load_model(ckpt, dev=None):
     ck = torch.load(ckpt, map_location=dev, weights_only=False)
     kw = ck.get("arm_kw", dict(levels=4, gdn2=True, use_index=True,
                                exact_every=4, moe=True, zp=True))
-    m = Loom7(d=128, layers=8, **kw).to(dev)
+    m = Rebar7(d=128, layers=8, **kw).to(dev)
     sd = {k: v for k, v in ck["model"].items() if k in m.state_dict()}
     m.load_state_dict(sd, strict=False)
     if hasattr(m, "gates") and "gates" in ck:
@@ -98,7 +98,7 @@ def load_model(ckpt, dev=None):
 def load_gate(model, path=None):
     """Attach a trained copy gate to ``model.copy_gate`` and return it.
 
-    ``path`` defaults to the streaming-timing gate (``loom8_copygate2.pt``,
+    ``path`` defaults to the streaming-timing gate (``rebar8_copygate2.pt``,
     trained under ``copyfix2``'s sub-chunk hits), falling back to the v1
     tile-timing gate. Accepts ``{"gate": sd}`` or a bare state dict.
     """

@@ -1,17 +1,17 @@
-# LOOM-code — the codegen branch
+# REBAR-code — the codegen branch
 
-Codebase-conditioned generation over the LOOM byte model: teaching the
+Codebase-conditioned generation over the REBAR byte model: teaching the
 3.1M-param byte-level LM to emit grounded FastAPI endpoints conditioned
 on a real repository, and measuring every wall it hits.
 
-The model itself and the personal-tool organ live in **`../loom/`**
+The model itself and the personal-tool organ live in **`../rebar/`**
 (the standard branch). Scripts import the core through **`core.py`**, the
-single seam: it resolves `../loom` plus `~/Documents/GitHub/eclipse/src`
+single seam: it resolves `../rebar` plus `~/Documents/GitHub/eclipse/src`
 (for `byte_agent`) and re-exports the model, the copy machinery, and the
 `textshards` loaders, so a core change lands in one place.
 
-The core is **v7**: `Loom7` folds the copy gate into the model
-(`../loom/v7.py`) and one checkpoint (`/data/ornith-byte/loom8_v7.pt`)
+The core is **v7**: `Rebar7` folds the copy gate into the model
+(`../rebar/v7.py`) and one checkpoint (`/data/ornith-byte/rebar8_v7.pt`)
 carries base + gate in a single state dict. The copy machinery is
 **copyfix2** — streaming sub-chunk retrieval, so a repeat whose source
 sits in the same 64-byte tile now hits. The gate module and the mixing
@@ -20,7 +20,7 @@ hit-dependent numbers, so re-measure rather than inherit the old
 wrapper's results.
 
 `widen_test.py` and `mem_tokens.py` deliberately stay on the gate-less
-`Loom6`: their batteries must not carry copy parameters.
+`Rebar6`: their batteries must not carry copy parameters.
 
 ## File roles
 
@@ -28,12 +28,12 @@ wrapper's results.
 |---|---|
 | `core.py` | The single seam onto the v7 core: `load_model` (v7 checkpoint = base + gate, v6 checkpoint = clean base), `load_gate`, the copyfix2 machinery, the `textshards` loaders |
 | `test_core.py` | Core smoke test: v7 loads base + trained gate from one checkpoint, v6 leaves the gate at identity, sub-chunk timing hits a within-tile repeat the tile-timing wrapper cannot |
-| `loomloop_fast.py` | The new decoder, copied from the standard branch: static-shape graphed byte loop (`FastLoop`) with ring KV, masked 64-slot bank, and the copy gate live — 9.5e-06 from the eager reference, ~10.6 ms/step at ctx 96 |
+| `rebarloop_fast.py` | The new decoder, copied from the standard branch: static-shape graphed byte loop (`FastLoop`) with ring KV, masked 64-slot bank, and the copy gate live — 9.5e-06 from the eager reference, ~10.6 ms/step at ctx 96 |
 | `decode7.py` | Simple no-cache v7 decoder CLI: greedy/top-k generation through `core.decode` with the streaming copy index carried across steps |
 | `codegen_corpus.py` / `codegen_corpus2.py` / `codegen_corpus3.py` | Corpus builders v1-v3 (v3 is venv-inclusive: the FastAPI app plus its installed dependencies) |
 | `build_probes3.py`, `codegen_probes2.py` | Probe battery builders/definitions |
 | `codegen_samples_to_jsonl.py` | Renders generated samples to JSONL |
-| `codegen_sft.py` | SFT fine-tune entry point (from `loom8_v6_clean.pt`, full v6 arm + trained gates) |
+| `codegen_sft.py` | SFT fine-tune entry point (from `rebar8_v6_clean.pt`, full v6 arm + trained gates) |
 | `codegen_eval.py` | Evaluation harness (conditioned generation, hit measurement) |
 | `codegen_gates.py` | Endpoint acceptance gates (AST-level: valid endpoint, grounded in the corpus) |
 | `codegen_diag.py` / `codegen_diag2.py` | Diagnostics (copy-gate behavior, retrieval quality, decode instrumentation) |
@@ -59,7 +59,7 @@ wrapper's results.
   the slot correctly.
 - **`mem_tokens.py`** (HEAD): per-block recurrent tile memory
   (ARMT-style) as the attempt to break the reach wall. Measured run:
-  `/data/ornith-byte/loom8_mem16.pt`.
+  `/data/ornith-byte/rebar8_mem16.pt`.
 
 The numbers above were measured on the old tile-timing wrapper. Under the
 v7 / copyfix2 core the retrieval machinery differs (within-tile repeats at
@@ -70,20 +70,20 @@ re-measure, not current outputs.
 
 ```bash
 # corpora, probes, and checkpoints live outside the repo
-ls /data/ornith-byte/          # loom8_v6_clean.pt, loom8_copygate.pt,
-                               # loom8_mem16.pt, plain/, targets/, runs/
+ls /data/ornith-byte/          # rebar8_v6_clean.pt, rebar8_copygate.pt,
+                               # rebar8_mem16.pt, plain/, targets/, runs/
 ```
 
 Scripts are run directly (`python3 <script>.py>`); each sets its own
-`sys.path` to `../loom` and `eclipse/src`. GPU expected (RTX 3070
+`sys.path` to `../rebar` and `eclipse/src`. GPU expected (RTX 3070
 class). The SFT/eval line starts from the base checkpoint
-`/data/ornith-byte/loom8_v6_clean.pt`; copy-gate diagnostics use
-`/data/ornith-byte/loom8_copygate.pt`.
+`/data/ornith-byte/rebar8_v6_clean.pt`; copy-gate diagnostics use
+`/data/ornith-byte/rebar8_copygate.pt`.
 
 ## History
 
 The seven original commits (corpus v1 through `mem_tokens`) are
-preserved; the README and the path updates to the consolidated `../loom`
+preserved; the README and the path updates to the consolidated `../rebar`
 location are the eighth. The migration onto the v7 core through
 `core.py` (one checkpoint carrying base + gate, copyfix2 timing) is the
 ninth.

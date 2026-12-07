@@ -1,11 +1,11 @@
-"""ARMT-style memory tokens for LOOM (the reach experiment, 06/12/26).
+"""ARMT-style memory tokens for REBAR (the reach experiment, 06/12/26).
 
 Closed measurements so far: widening the mask at inference destroys the copy
 circuit; TRAINING with window=1024 + far curriculum leaves far-copy flat ~0.000
 (widen_test.py) - matching the literature's state-size-vs-recall tradeoff
 (Based, arxiv 2402.18668). The published fix family is segment-level
 recurrence with trainable memory (RMT/ARMT, arxiv 2407.04841: 79.9%
-single-fact recall at 50M tokens). This script builds and trains LOOM's
+single-fact recall at 50M tokens). This script builds and trains REBAR's
 version of it, using v6's existing per-block `mem` hook (no change to v6.py
 - every existing checkpoint stays bit-identical without a `mem` attached).
 
@@ -41,18 +41,18 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # the gate-less base: the ARMT battery must not carry copy parameters
-from core import Loom6  # noqa: E402
+from core import Rebar6  # noqa: E402
 from byte_agent.model import RMSNorm  # noqa: E402
 from byte_agent.shards import TargetDataset  # noqa: E402
 
 dev = "cuda"
-CKPT = "/data/ornith-byte/loom8_v6_clean.pt"
+CKPT = "/data/ornith-byte/rebar8_v6_clean.pt"
 DS = ("length" if False else 0)  # placeholder to keep linters calm
 
 
 class TileGist(nn.Module):
     """Per-block recurrent tile memory: write from the full tile, read into
-    every byte row. Attached to Loom6 as `.mem` (a ModuleList of these), the
+    every byte row. Attached to Rebar6 as `.mem` (a ModuleList of these), the
     v6 tile loop calls apply(x, state, ids=ids) once per block per tile.
 
     Stability lessons of run 2 (gate -6: channel starved, ~0 gradient to the
@@ -111,7 +111,7 @@ def build(window, trainable, m=16, mem_layers=None):
     ck = torch.load(CKPT, map_location=dev, weights_only=False)
     kw = ck.get("arm_kw", dict(levels=4, gdn2=True, use_index=True,
                                exact_every=4, moe=True, zp=True))
-    mod = Loom6(d=128, layers=8, window=window, **kw).to(dev)
+    mod = Rebar6(d=128, layers=8, window=window, **kw).to(dev)
     missing, unexpected = mod.load_state_dict(ck["model"], strict=False)
     bad = [k for k in missing if "gates" not in k and "mem." not in k]
     assert not bad and not unexpected, (bad[:4], unexpected[:4])
@@ -176,7 +176,7 @@ def main():
     ap.add_argument("--mem_lr", type=float, default=3e-4)
     ap.add_argument("--m", type=int, default=16)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out", default="/data/ornith-byte/runs/loom8_mem16.pt")
+    ap.add_argument("--out", default="/data/ornith-byte/runs/rebar8_mem16.pt")
     a = ap.parse_args()
     torch.manual_seed(a.seed)
     rng = np.random.default_rng(a.seed)

@@ -3,8 +3,8 @@ import sys
 
 import torch
 
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom")
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/loom-code")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/rebar")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/rebar-code")
 
 from obindex import ByteIndexV2, key_hashes, ctx_hashes, P, B
 

@@ -12,7 +12,7 @@ from core import ByteIndex, PlainDataset, load_gate
 
 CKPT = sys.argv[sys.argv.index("--ckpt") + 1] if "--ckpt" in sys.argv \
     else "/data/ornith-byte/runs/codegen_sft.pt"
-GATE = "/data/ornith-byte/loom8_copygate.pt"
+GATE = "/data/ornith-byte/rebar8_copygate.pt"
 FULL = sys.argv[sys.argv.index("--train") + 1] if "--train" in sys.argv \
     else "/data/ornith-byte/plain/fa-full"
 GFORCE = float(sys.argv[sys.argv.index("--gforce") + 1]) \
