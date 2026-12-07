@@ -20,7 +20,11 @@ import torch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import core  # noqa: E402
-import copyfix as old  # noqa: E402  (the tile-timing wrapper, for contrast)
+
+try:
+    import copyfix as old  # noqa: E402  (the tile-timing wrapper, for contrast)
+except ImportError:
+    old = None  # copyfix lives under rebar/research; skip when absent
 
 FAILS = []
 
@@ -59,13 +63,15 @@ def main():
         hits_new, nbs = core.stream_hits(m7, ids, bidx)
     n_new = float(hits_new[0, 96:112].sum())
 
-    bidx_old = old.ByteIndex(table_bits=16, device=dev)
-    with torch.no_grad():
-        hits_old, _ = old.stream_hits(m7, ids, bidx_old)
-    n_old = float(hits_old[0, 96:112].sum())
-
     gate("sub-chunk timing hits the within-tile repeat", n_new >= 8.0, n_new)
-    gate("tile timing cannot hit it (the old wrapper)", n_old == 0.0, n_old)
+    if old is not None:
+        bidx_old = old.ByteIndex(table_bits=16, device=dev)
+        with torch.no_grad():
+            hits_old, _ = old.stream_hits(m7, ids, bidx_old)
+        n_old = float(hits_old[0, 96:112].sum())
+        gate("tile timing cannot hit it (the old wrapper)", n_old == 0.0, n_old)
+    else:
+        print("%-46s skip (copyfix not importable)" % "old wrapper")
 
     g = core.load_gate(m7)
     with torch.no_grad():

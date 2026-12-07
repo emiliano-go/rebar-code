@@ -6,8 +6,9 @@ on a real repository, and measuring every wall it hits.
 
 The model itself and the personal-tool organ live in **`../rebar/`**
 (the standard branch). Scripts import the core through **`core.py`**, the
-single seam: it resolves `../rebar` plus `~/Documents/GitHub/eclipse/src`
-(for `byte_agent`) and re-exports the model, the copy machinery, and the
+single seam: it resolves `../rebar` and `../rebar/research` (where
+`textshards` lives) plus `~/Documents/GitHub/eclipse/src` (for
+`byte_agent`) and re-exports the model, the copy machinery, and the
 `textshards` loaders, so a core change lands in one place.
 
 The core is **v7**: `Rebar7` folds the copy gate into the model

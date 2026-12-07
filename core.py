@@ -20,7 +20,8 @@ so a core change lands in one place instead of in every script:
   * ``Rebar6`` — the gate-less base, re-exported for the architecture
     batteries (``widen_test``, ``mem_tokens``) that must not carry copy
     parameters.
-  * ``textshards`` — the shard loaders the corpora are read with.
+  * ``textshards`` (``research/textshards.py``) — the shard loaders the
+    corpora are read with.
   * ``rebarloop_fast`` (``FastLoop``, re-exported through this seam) — the
     static-shape graphed decode loop, copied from the standard branch;
     and ``decode()`` — the simple no-cache v7 decode loop (the
@@ -35,7 +36,9 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, os.pardir, "rebar"))
+REBAR = os.path.join(HERE, os.pardir, "rebar")
+sys.path.insert(0, REBAR)
+sys.path.insert(0, os.path.join(REBAR, "research"))
 sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
 
 import torch  # noqa: E402

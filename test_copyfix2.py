@@ -4,6 +4,7 @@ import sys
 import torch
 
 sys.path.insert(0, "/home/eclipse/Documents/GitHub/rebar")
+sys.path.insert(0, "/home/eclipse/Documents/GitHub/rebar/research")
 sys.path.insert(0, "/home/eclipse/Documents/GitHub/rebar-code")
 
 from obindex import ByteIndexV2, key_hashes, ctx_hashes, P, B
