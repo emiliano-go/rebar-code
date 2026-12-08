@@ -5,12 +5,10 @@ import sys
 import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REBAR = os.path.join(HERE, os.pardir, "rebar")
-sys.path.insert(0, REBAR)
-sys.path.insert(0, os.path.join(REBAR, "research"))
 sys.path.insert(0, HERE)
 
-from obindex import ByteIndexV2, key_hashes, ctx_hashes, P, B
+import core  # noqa: E402,F401  - the seam resolves the base and its paths
+from obindex import ByteIndexV2, key_hashes, ctx_hashes, P, B  # noqa: E402
 
 FAILS = []
 

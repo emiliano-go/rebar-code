@@ -8,15 +8,29 @@ measurement instruments.
 
 ## 1. Dependency on the base
 
-The standard branch lives in `../rebar` and owns the network, the loop,
-the copy machinery, and the product tools. Nothing here forks it.
+The standard branch is the `rebar` repo, pinned here as the `vendor/rebar`
+submodule, and it owns the network, the loop, the copy machinery, and the
+product tools. Nothing here forks it.
 
-**One seam.** `core.py` resolves `../rebar`, `../rebar/research`
-(`textshards`) and `~/Documents/GitHub/eclipse/src` (`byte_agent`), and
-re-exports what the branch uses: `Rebar5/6/7`, `RebarLoop`, the
-copyfix2 machinery, the shard loaders, the checkpoint constants, and
-the two loaders plus `decode`. Every script imports through it; a core
-change lands in one place.
+**One seam.** `core.py` resolves the base checkout - `REBAR_HOME`, then
+`vendor/rebar`, then a sibling `../rebar` - and puts both base layouts on
+`sys.path`: `model/` and `research/scripts/` after the base's 08/12
+restructure, the flat root and `research/` before it, plus the sibling
+`eclipse/src` for `byte_agent`. It re-exports what the branch uses:
+`Rebar5/6/7`, `RebarLoop`, the copyfix2 machinery, the shard loaders, the
+checkpoint constants, and the two loaders plus `decode`. Every script
+imports through it; a core change lands in one place.
+
+A candidate is skipped, with the reason kept in `REBAR_SKIPPED`, when it
+predates the `model/` layout, so a pin left behind an old base commit cannot
+shadow a working checkout and fail with a bare import error; `REBAR_SOURCE`
+names the one in use. `textshards` is imported optionally for the same
+reason both layouts are handled: the base dropped that module in the 08/12
+restructure, and only the training corpus builders need a shard loader, so
+the model, decoder and eval paths stay importable.
+
+**Keeping in sync.** `git submodule update --remote vendor/rebar` moves the
+pin; commit the gitlink to adopt it.
 
 **One copied file.** `rebarloop_fast.py` is a copy of the base decoder
 whose loop body is required to stay byte-identical — only its import

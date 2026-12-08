@@ -5,15 +5,16 @@ rebar-code copies exactly one core file from the standard branch
 This test makes both relationships executable:
 
   1. from the ``dev = "cuda"`` marker onward, the branch copy and the
-     base file must be byte-identical - a loop change in ../rebar shows
-     up here the moment it lands, and the seam import block is the only
-     permitted difference;
+     base file must be byte-identical - a loop change in the base shows
+     up here the moment the pin moves, and the seam import block is the
+     only permitted difference;
   2. every name core.py re-exports must resolve, so the seam cannot
      claim an export the base no longer provides.
 
-The base is resolved relative to this repo, so the test works on any
-checkout where the two repos sit side by side, and skips cleanly when
-it does not.
+The base is whatever ``core.REBAR`` resolved: the pinned ``vendor/rebar``
+submodule when one is checked out, the sibling checkout otherwise. Both
+base layouts are searched (``model/`` and the flat root), and a base that
+ships no decoder is a failure rather than a silent skip.
 
 Run: python test_sync.py
 """
@@ -21,10 +22,12 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REBAR = os.path.join(HERE, os.pardir, "rebar")
 
 sys.path.insert(0, HERE)
 import core  # noqa: E402
+
+# The checkout the branch actually runs on, not an assumed directory.
+REBAR = core.REBAR
 
 FAILS = []
 
@@ -46,12 +49,17 @@ def body_from(path, marker='dev = "cuda"'):
 
 
 def main():
-    base = os.path.join(REBAR, "rebarloop_fast.py")
     copy = os.path.join(HERE, "rebarloop_fast.py")
-    if not os.path.exists(base):
-        print("SKIP the base is not next to this repo: %s" % base)
-        print("SYNC-DONE 0/0")
-        return 0
+    base = next((p for p in (os.path.join(REBAR, "rebarloop_fast.py"),
+                             os.path.join(REBAR, "model",
+                                          "rebarloop_fast.py"))
+                 if os.path.exists(p)), None)
+    if base is None:
+        gate("the base ships the decoder the copy came from", False,
+             "no rebarloop_fast.py in %s or its model/" % REBAR)
+        print("SYNC-DONE %d/%d" % (len(core.__all__) + 2 - len(FAILS),
+                                   len(core.__all__) + 2))
+        return 1
 
     b, c = body_from(base), body_from(copy)
     gate("decoder copy body matches the base",

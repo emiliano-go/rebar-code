@@ -4,16 +4,24 @@ Codebase-conditioned generation over the REBAR byte model: teaching the
 3.1M-param byte-level LM to emit grounded FastAPI endpoints conditioned
 on a real repository, and measuring every wall it hits.
 
-The model itself and the personal-tool layer live in **`../rebar/`**
-(the standard branch). Scripts import the core through **`core.py`**, the
-single seam: it resolves `../rebar` and `../rebar/research` (where
-`textshards` lives) plus `~/Documents/GitHub/eclipse/src` (for
-`byte_agent`) and re-exports the model, the copy machinery, and the
-`textshards` loaders, so a core change lands in one place. The
+The model itself and the personal-tool layer live in the **base repo,
+`rebar`**, which this branch pins as the **`vendor/rebar` submodule** so a
+clone builds the same core the branch was measured against. Scripts import
+it through **`core.py`**, the single seam: it prefers the submodule, falls
+back to a sibling `../rebar` checkout, and takes `REBAR_HOME` as an
+override; `byte_agent` comes from the sibling `eclipse/src`. The seam
+re-exports the model, the copy machinery, and the `textshards` loaders, so
+a core change lands in one place, and it reports which checkout it used
+(`REBAR_SOURCE`) and which it skipped and why (`REBAR_SKIPPED`). The
 architecture of record is `docs/ARCHITECTURE.md`.
 
+**Keeping in sync.** `git submodule update --remote vendor/rebar` moves the
+pin to the base's current commit; commit the resulting gitlink to adopt it.
+`test_sync.py` then fails if the decoder copy has drifted from whatever the
+pin points at.
+
 The core is **v7**: `Rebar7` folds the copy gate into the model
-(`../rebar/v7.py`) and one checkpoint (`/data/ornith-byte/rebar8_v7.pt`)
+(`v7.py` in the base) and one checkpoint (`/data/ornith-byte/rebar8_v7.pt`)
 carries base + gate in a single state dict. The copy machinery is
 **copyfix2** — streaming sub-chunk retrieval, so a repeat whose source
 sits in the same 64-byte tile now hits. The gate module and the mixing
@@ -77,9 +85,10 @@ ls /data/ornith-byte/          # rebar8_v6_clean.pt, rebar8_copygate.pt,
                                # rebar8_mem16.pt, plain/, targets/, runs/
 ```
 
-Scripts are run directly (`python3 <script>.py>`); each sets its own
-`sys.path` to `../rebar` and `eclipse/src`. GPU expected (RTX 3070
-class). The SFT/eval line starts from the base checkpoint
+Scripts are run directly (`python3 <script>.py>`); each imports the core
+through `core.py`, which resolves the base (submodule, sibling, or
+`REBAR_HOME`) and `eclipse/src`. GPU expected (RTX 3070 class). The SFT/eval
+line starts from the base checkpoint
 `/data/ornith-byte/rebar8_v6_clean.pt`; copy-gate diagnostics use
 `/data/ornith-byte/rebar8_copygate.pt`.
 

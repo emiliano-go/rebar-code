@@ -1,0 +1,3 @@
+[submodule "vendor/rebar"]
+	path = vendor/rebar
+	url = https://github.com/emiliano-go/rebar.git

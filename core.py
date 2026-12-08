@@ -36,16 +36,105 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REBAR = os.path.join(HERE, os.pardir, "rebar")
-sys.path.insert(0, REBAR)
-sys.path.insert(0, os.path.join(REBAR, "research"))
-sys.path.insert(0, "/home/eclipse/Documents/GitHub/eclipse/src")
+
+
+def _usable(root):
+    """A base checkout this seam can import from.
+
+    The base moved its modules into ``model/`` on 08/12/26, so a checkout that
+    only has the flat layout predates it and cannot serve ``copyfix2``/``v7``.
+    """
+    return (os.path.isfile(os.path.join(root, "model", "copyfix2.py"))
+            or os.path.isfile(os.path.join(root, "copyfix2.py")))
+
+
+# The core is the base repo, not a copy of it. ``vendor/rebar`` is the
+# submodule this branch pins, so a fresh clone builds the same core the branch
+# was measured against; ``../rebar`` is the sibling checkout a developer
+# working on both at once keeps. ``REBAR_HOME`` overrides both.
+#
+# A candidate is skipped with its reason recorded rather than used blindly: a
+# pin left behind an older base commit would otherwise shadow a working
+# checkout and fail with a bare ImportError. ``REBAR_SOURCE`` says which
+# checkout won, so a measurement can state what it was measured against.
+_CANDIDATES = [
+    ("REBAR_HOME", os.environ.get("REBAR_HOME")),
+    ("submodule", os.path.join(HERE, "vendor", "rebar")),
+    ("sibling", os.path.join(HERE, os.pardir, "rebar")),
+]
+REBAR = None
+REBAR_SOURCE = None
+REBAR_SKIPPED = []
+for _label, _path in _CANDIDATES:
+    if not _path or not os.path.isdir(_path):
+        REBAR_SKIPPED.append("%s (%s): no such checkout" % (_label, _path))
+        continue
+    if not _usable(_path):
+        REBAR_SKIPPED.append(
+            "%s (%s): predates the base's model/ layout, so it has no "
+            "copyfix2" % (_label, _path))
+        continue
+    REBAR, REBAR_SOURCE = os.path.abspath(_path), _label
+    break
+if REBAR is None:
+    raise ImportError(
+        "no usable base checkout. Tried %s. Run `git submodule update "
+        "--init` (then `--remote` to move the pin to the current base) or set "
+        "REBAR_HOME to a rebar checkout."
+        % "; ".join(REBAR_SKIPPED))
+
+# Both base layouts go on the path: ``model/`` and ``research/scripts/`` after
+# the 08/12 restructure, the flat root and ``research/`` before it, so the
+# branch resolves against an older pin and the current base alike.
+_BASE_PATHS = [os.path.join(REBAR, "model"),
+               os.path.join(REBAR, "research", "scripts"),
+               REBAR,
+               os.path.join(REBAR, "research")]
+for _p in reversed([p for p in _BASE_PATHS if os.path.isdir(p)]):
+    sys.path.insert(0, _p)
+
+# ``byte_agent.shards`` (the target dataset) lives in the sibling eclipse
+# checkout, not in the base, so it is searched next to either checkout: the
+# base's parent when the base is the sibling, and this repo's parent when the
+# base is the vendor submodule.
+BYTE_AGENT_SRC = os.environ.get("BYTE_AGENT_SRC")
+if not BYTE_AGENT_SRC:
+    for _parent in (os.path.dirname(REBAR), os.path.dirname(HERE)):
+        _cand = os.path.join(_parent, "eclipse", "src")
+        if os.path.isdir(_cand):
+            BYTE_AGENT_SRC = _cand
+            break
+if BYTE_AGENT_SRC and os.path.isdir(BYTE_AGENT_SRC):
+    sys.path.insert(0, BYTE_AGENT_SRC)
 
 import torch  # noqa: E402
 from copyfix2 import (ByteIndex, CopyGate, farcopy_stream,  # noqa: E402
                       mixed_lp_full, mixed_log_probs, mqar_stream,
                       stream_hits)
-from textshards import PlainDataset, PlainWriter  # noqa: E402
+from v6 import Rebar6  # noqa: E402
+from v7 import Rebar7  # noqa: E402
+
+try:
+    from textshards import PlainDataset, PlainWriter  # noqa: E402
+except ImportError as _textshards_error:
+
+    class _MissingTextshards:
+        """Stand-in so the branch imports without a module the base dropped.
+
+        The base removed ``textshards`` in its 08/12 restructure. Only the
+        training corpus builders read shards; the model, decoder and eval
+        paths do not, so they keep working and the one caller that needs a
+        loader gets the reason instead of an unrelated import failure.
+        """
+
+        def __init__(self, *args, **kwargs):
+            raise ImportError(
+                "textshards.PlainDataset/PlainWriter is not in the base "
+                "checkout at %s (%s). The corpus builders need it; the model, "
+                "decoder and eval paths do not."
+                % (REBAR, _textshards_error))
+
+    PlainDataset = PlainWriter = _MissingTextshards
 from v6 import Rebar6  # noqa: E402
 from v7 import Rebar7  # noqa: E402
 from rebarloop import RebarLoop  # noqa: E402

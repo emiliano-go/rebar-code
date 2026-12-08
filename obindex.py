@@ -23,9 +23,9 @@ import sys
 import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REBAR = os.path.join(HERE, os.pardir, "rebar")
-sys.path.insert(0, REBAR)
-sys.path.insert(0, os.path.join(REBAR, "research"))
+sys.path.insert(0, HERE)
+
+import core  # noqa: E402,F401  - the seam resolves the base and its paths
 
 P = (1 << 61) - 1
 B = 131
