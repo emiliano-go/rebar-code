@@ -26,13 +26,14 @@ cd rebar-code
 python3 run_suites.py
 ```
 
-Three suites, about six seconds, no corpus and no checkpoint needed:
+Four suites, about five seconds, no corpus and no checkpoint needed:
 
 | Suite | What it proves |
 |---|---|
 | `model/core_test.py` | the seam loads both checkpoint generations, the gate is trained in v7 and identity in v6, and sub-chunk timing hits a within-tile repeat |
 | `model/sync_test.py` | the decoder copy still matches the base body, and every seam export resolves |
 | `model/copyfix2_test.py` | the branch-owned retrieval index passes its correctness battery |
+| `codegen/shapegen_test.py` | shape discovery, slot derivation, ticket round trips, and the grading ladder |
 
 ## First evaluation
 
@@ -63,6 +64,7 @@ taken from the corpus or passed directly with `--prompt_doc`.
 | Reach, and whether widening helps | `research/widen_test.py` |
 | The per block memory attempt | `research/mem_tokens.py` |
 | Slot filling from a fixed intent | `codegen/slot_editor.py` |
+| Shape, slot and ticket coverage of a codebase | `codegen/shapegen.py` (no checkpoint needed) |
 | Acceptance gates | `codegen/codegen_gates.py` |
 
 ## When something goes wrong

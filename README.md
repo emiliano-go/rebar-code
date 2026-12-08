@@ -36,9 +36,17 @@ re-measured rather than inherited.
   hash-keyed anchors with multi-candidate, context-scored retrieval, and
   corpus balance lifts what is available to condition on. The index is not
   the wall.
-- **Deterministic-intent slots.** With the intent fixed,
-  `codegen/slot_editor.py` has the model fill only the slot, and the result is
-  a valid, grounded endpoint. This is the configuration that works.
+- **Deterministic-intent slots, and what they are worth.** With the intent
+  fixed, `codegen/slot_editor.py` gives the model only the body to fill.
+  Re-measured on the current core, 1 of its 4 hand-picked probes still parses:
+  the earlier all-probes result was on the older wrapper and does not
+  reproduce.
+- **General substitution, not four probes.** `codegen/shapegen.py` discovers
+  shapes in any Python tree, derives their slots from their own statements,
+  synthesizes the ticket from the route and the docstring, and grades the
+  result on a ladder instead of a boolean. On the app it finds 49 definitions
+  and 99 fillable statements; on the harness tree, 77 definitions including 11
+  methods and 440 slots. Coverage mode needs no checkpoint and no GPU.
 - **Measurement that attributes a hit.** `codegen/codegen_eval.py` scores
   cold, `trainidx` and `streamidx` modes separately, so a hit can be
   attributed to retrieval rather than to the model.
@@ -50,6 +58,13 @@ re-measured rather than inherited.
 
 - **It cannot write logic.** Copy and substitute only. An endpoint whose body
   is not already in the corpus does not appear, at any conditioning length.
+- **It cannot name what it writes.** The deterministic ticket derives
+  `get_items` for `/items`; the app calls that function `list_items`. The
+  route and the docstring round trip exactly, the name is a convention guess,
+  and the engine measures the difference instead of hiding it.
+- **It cannot fill most statements.** A slot is one line and at most 96 bytes,
+  so 99 of the app's 186 statements are fillable and the 84 multi-line ones
+  are not: a fill that stops at a newline cannot reproduce them.
 - **It cannot reach far.** Conditioning saturates between 128 and 192 bytes
   while the slot is about 35 bytes. An in-context template raises available
   hits to 61 to 97 percent, and the model uses the near end of it.
@@ -83,8 +98,8 @@ cd rebar-code
 python3 run_suites.py
 ```
 
-That runs the three suites without touching the corpora: 3 of 3 on this
-machine, about 6 seconds. The evaluation line needs the checkpoints and a GPU;
+That runs the four suites without touching the corpora: 4 of 4 on this
+machine, about 5 seconds. The evaluation line needs the checkpoints and a GPU;
 step by step in [`docs/QUICKSTART.md`](docs/QUICKSTART.md). What the model can
 and cannot substitute, in [`docs/MODEL.md`](docs/MODEL.md).
 
@@ -113,9 +128,18 @@ On this machine, 08/12/26, current tree.
 |---|---|
 | Cross entropy, `trainidx` | 3.7168 nats per byte |
 | Cross entropy, `streamidx` | 3.2349 nats per byte |
-| Regression suites | 3 of 3: core smoke, sync guard 24 of 24, copyfix2 battery 0 fails |
+| Regression suites | 4 of 4: core smoke, sync guard 24 of 24, copyfix2 0 fails, shapegen 34 of 34 |
 | Decoder agreement with the eager reference | max diff 9.5e-06 |
 | Decode speed, ctx 96 | about 10.6 to 14 ms per step |
+
+| Generalization pass, 08/12/26 | Result |
+|---|---|
+| Definitions found, app / harness tree | 49 / 77 |
+| Fillable slots, app / harness tree | 99 / 440 |
+| Derived function names matching the repository's | 0 of 27 |
+| Twelve shapes reaching `parse` / `structure` | 5 / 0 |
+| Spans echoed back unchanged / left empty | 2 of 33 / 5 of 33 |
+| Hand-picked baseline on the same checkpoint | 1 of 4 parses |
 
 | Historical, on the tile-timing wrapper | Value |
 |---|---|
@@ -135,7 +159,7 @@ tests, one README per package.
 | Where | What it holds |
 |---|---|
 | `model/` | The seam, the graphed decoder, the open-book index, and their three suites, [model/README.md](model/README.md) |
-| `codegen/` | The branch's subject: eval harness, endpoint gates, diagnostics, slot editor, [codegen/README.md](codegen/README.md) |
+| `codegen/` | The branch's subject: eval harness, endpoint gates, diagnostics, slot editor, the general shape engine, [codegen/README.md](codegen/README.md) |
 | `training/` | Corpus builders v1 to v3, the SFT entry point, sample rendering, [training/README.md](training/README.md) |
 | `research/` | Probe batteries and the two closed reach experiments, [research/README.md](research/README.md) |
 | `scripts/` | `decode7.py`, the standalone v7 decoder CLI |

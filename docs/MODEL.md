@@ -57,8 +57,40 @@ deterministically and let the model fill only the slot, which is what
 `codegen/slot_editor.py` does. That produces a valid, grounded endpoint because
 the part requiring reach was removed from the task.
 
+## The general engine
+
+`codegen/shapegen.py` states the branch's positive result generally, so a new
+codebase does not need four hand-written probes. Everything the earlier
+harness was told by hand is derived from the tree:
+
+| Derived | From | Bound it inherits |
+|---|---|---|
+| shapes | every function definition, decorators included | Python only; a file that does not parse is skipped and counted |
+| slots | single-line body statements carrying a literal or a bound name | one line, at most 96 bytes |
+| tickets | the shape's own route and docstring | the derived name is a convention, not the repository's choice |
+| acceptance | AST equality with literals blanked, then with literals, then exact text | a composed statement fails at `structure` |
+
+Coverage, measured on two trees:
+
+| Tree | Definitions | Statements | Fillable slots |
+|---|---|---|---|
+| the FastAPI app | 49 | 186 | 99 |
+| the harness source | 77 | 580 | 440 |
+
+The gap between statements and slots is almost entirely multi-line statements
+(84 on the app, 118 on the harness tree): a fill that stops at the first
+newline cannot reproduce them, so they are excluded rather than counted as
+failures. Coverage mode needs no checkpoint and no GPU, which makes it the
+first thing to run on any new codebase.
+
 ## Limits, stated plainly
 
+- The substitution lands on the wrong span more often than the right one: of
+  twelve discovered shapes nothing reproduced the original at `structure`, two
+  of thirty-three spans were echoed back unchanged and five were left empty.
+  The four hand-picked probes measure 1 of 4 parses on the same checkpoint,
+  so derivation did not make the model worse, it made the size of the failure
+  visible.
 - It generates one endpoint at a time from a prepared context. It does not
   explore a repository, run tests or edit files.
 - A hit percentage measured before copyfix2 is not a current number.

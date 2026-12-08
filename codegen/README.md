@@ -10,6 +10,41 @@ find out what it can generate for it, and where it stops.
 | `codegen_diag.py` | Instrumented greedy generation: what the copy gate did, byte by byte |
 | `codegen_diag2.py` | The open-book exam: `ByteIndexV2` retrieval in front of generation, with retrieval quality and gate behaviour recorded |
 | `slot_editor.py` | Deterministic-intent slot editing: `slice_lines` plus the slot editor, where a fixed intent leaves the model only the body to fill |
+| `shapegen.py` | The general form of the same claim: discovers shapes, slots and tickets in any Python tree, fills the structure on the measured path, and grades the result on a ladder instead of a boolean |
+
+## The general path
+
+`slot_editor.py` is the recorded baseline: four probes, one app file, a
+template line range and a slot list per probe. `shapegen.py` removes that
+per-probe knowledge. A shape is any function definition sliced out of a tree,
+its slots are the single-line statements that carry a literal or a bound name,
+its ticket is synthesized from the route and the docstring, and acceptance is
+the AST, not a string comparison.
+
+Grading is a ladder, because the rungs fail for different reasons:
+
+| Rung | Claim |
+|---|---|
+| `parse` | the assembled definition is Python |
+| `structure` | the AST matches with every string and number blanked: same statements, calls, attributes, names |
+| `literal` | the same with literal values compared too |
+| `exact` | the assembled text matches the original text |
+| `unchanged` | the fill put back the span it was handed, so nothing was substituted |
+
+Two honest limits are built in rather than papered over. Statements longer
+than 96 bytes are not slots, because the model's reach is about 128 and the
+anchor has to fit beside the span. A derived function name is a convention
+guess (`get_items` for `/items`) and is **not** the name a repository chose
+(`list_items`), so the ticket carries the route and the docstring and the name
+rung is measured, never assumed.
+
+Coverage mode needs no checkpoint and no GPU:
+
+```bash
+python3 codegen/shapegen.py --root /path/to/repo            # what the tree offers
+python3 codegen/shapegen.py --root /path/to/repo --model    # fill the slots
+```
+
 
 ## What lives elsewhere
 
