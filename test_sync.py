@@ -49,6 +49,7 @@ def body_from(path, marker='dev = "cuda"'):
 
 
 def main():
+    print("BASE %s (%s)" % (REBAR, core.REBAR_SOURCE))
     copy = os.path.join(HERE, "rebarloop_fast.py")
     base = next((p for p in (os.path.join(REBAR, "rebarloop_fast.py"),
                              os.path.join(REBAR, "model",
