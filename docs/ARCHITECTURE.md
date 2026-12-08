@@ -8,8 +8,8 @@ measurement instruments.
 
 ## 1. Dependency on the base
 
-The standard branch lives in `../rebar` and owns the model, the loop,
-the copy machinery, and the product organ. Nothing here forks it.
+The standard branch lives in `../rebar` and owns the network, the loop,
+the copy machinery, and the product tools. Nothing here forks it.
 
 **One seam.** `core.py` resolves `../rebar`, `../rebar/research`
 (`textshards`) and `~/Documents/GitHub/eclipse/src` (`byte_agent`), and

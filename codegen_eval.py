@@ -4,7 +4,7 @@ specific codebase given that codebase?
 Three modes over the held-out harness-val windows (files the model has never
 seen, from the same project as the conditioning corpus):
 
-  cold      frozen base model alone (domain-shift baseline; the v6 organ
+  cold      frozen base model alone (domain-shift baseline; the v6 model
             index is off, matching xcode.py's forward)
   trainidx  ByteIndex prefilled with the ENTIRE train corpus (642 KB), queried
             retrieve-only while scoring val bytes: pure "based on said

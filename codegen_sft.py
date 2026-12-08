@@ -5,7 +5,7 @@ uniform on Python and the copy index carries all conditioning. This run
 answers the second half of the question: what do the WEIGHTS absorb from the
 codebase, and does it transfer to held-out files of the same project?
 
-Same loop as xcode.py (one forward, CE on next symbol, organ index off so
+Same loop as xcode.py (one forward, CE on next symbol, model index off so
 the weight signal is not confounded with the retrieval mechanism), but
 starting from rebar8_v6_clean.pt with the full v6 arm and its trained gates.
 

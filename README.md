@@ -4,7 +4,7 @@ Codebase-conditioned generation over the REBAR byte model: teaching the
 3.1M-param byte-level LM to emit grounded FastAPI endpoints conditioned
 on a real repository, and measuring every wall it hits.
 
-The model itself and the personal-tool organ live in **`../rebar/`**
+The model itself and the personal-tool layer live in **`../rebar/`**
 (the standard branch). Scripts import the core through **`core.py`**, the
 single seam: it resolves `../rebar` and `../rebar/research` (where
 `textshards` lives) plus `~/Documents/GitHub/eclipse/src` (for
