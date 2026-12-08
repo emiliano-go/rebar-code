@@ -6,8 +6,8 @@ Proves, with no corpus and no big prefill:
   2. a v6-format checkpoint loads into the same model with the gate at
      its zero-init identity (the clean base);
   3. ``stream_hits`` (copyfix2 sub-chunk timing) hits a repeat that sits
-     within one 64B tile — a hit the old tile-timing wrapper provably
-     cannot see — and the gate + exact mixing run on those hits.
+     within one 64B tile, a hit the old tile-timing wrapper provably
+     cannot see, and the gate + exact mixing run on those hits.
 
 Runs on CPU by default so it never fights a training job for the GPU.
 Run: venv python test_core.py

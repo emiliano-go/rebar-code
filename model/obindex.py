@@ -1,11 +1,11 @@
-"""copyfix v2 — context-aware multi-candidate retrieval for open-book code.
+"""copyfix v2, context-aware multi-candidate retrieval for open-book code.
 
 Measured defects this targets (fa open-book round, 06/12/26):
   1. WRONG PAGE: the v1 ByteIndex stores ONE continuation per 8-gram key,
      latest-wins. At style boundaries the venv (45k lines of pydantic
      docstrings) outnumbers the app 40:1, so the docstring-close followed
      by a bare 'def' beat the app's docstring-close followed by
-     'safe_path' — retrieval was style-blind.
+     'safe_path', retrieval was style-blind.
   2. DRIFT AMPLIFICATION: once greedy decode leaves the book's rails, the
      trailing 8-gram still matches *somewhere* in 3 MB and the copy
      amplifies the mush instead of correcting it.
@@ -83,7 +83,7 @@ class ByteIndexV2:
     def store_bulk(self, keys, nbs, ctxs):
         """keys (n,), nbs (n,), ctxs (n, ctx). Vectorized bulk store.
 
-        Candidates are distinct (key, NEXT BYTE) pairs — the natural
+        Candidates are distinct (key, NEXT BYTE) pairs, the natural
         granularity for style disambiguation: a key with two different
         continuations in two styles gets two candidates; the same pair
         seen again just refreshes its stored context (latest wins). Per

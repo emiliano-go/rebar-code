@@ -3,34 +3,34 @@
 The core lives in ``../rebar`` (the standard branch) and is imported here,
 so a core change lands in one place instead of in every script:
 
-  * ``Rebar7`` (``v7.py``) — the base byte model with the copy gate folded
+  * ``Rebar7`` (``v7.py``), the base byte model with the copy gate folded
     in as an ``nn.Module``. ONE checkpoint (``rebar8_v7.pt``) carries base
     + gate in a single state dict; ``forward_mixed()`` does streaming
     retrieval, gating and exact log-space mixing in-model, while
     ``forward()`` keeps the ``Rebar6`` contract (plain logits) so every
     older eval still runs unchanged.
-  * ``copyfix2`` — the streaming copy machinery ``Rebar7`` is built on:
+  * ``copyfix2``, the streaming copy machinery ``Rebar7`` is built on:
     ``ByteIndex``, ``CopyGate``, ``stream_hits`` (sub-chunk store/retrieve
     timing), the exact mixing helpers, and the farcopy/mqar stream
     builders. The gate module and the mixing math are byte-identical to
     the old ``copyfix.py``; the difference is retrieval timing
     (within-tile repeats at distance >= 16 bytes now hit). Hit-dependent
-    numbers measured on the old tile-timing wrapper therefore SHIFT —
+    numbers measured on the old tile-timing wrapper therefore SHIFT, 
     re-measure, do not inherit.
-  * ``Rebar6`` — the gate-less base, re-exported for the architecture
+  * ``Rebar6``, the gate-less base, re-exported for the architecture
     batteries (``widen_test``, ``mem_tokens``) that must not carry copy
     parameters.
-  * ``textshards`` (``research/textshards.py``) — the shard loaders the
+  * ``textshards`` (``research/textshards.py``), the shard loaders the
     corpora are read with.
-  * ``rebarloop_fast`` (``FastLoop``, re-exported through this seam) — the
+  * ``rebarloop_fast`` (``FastLoop``, re-exported through this seam), the
     static-shape graphed decode loop, copied from the standard branch;
-    and ``decode()`` — the simple no-cache v7 decode loop (the
+    and ``decode()``, the simple no-cache v7 decode loop (the
     ``decode7`` path) used by this branch's decoder entry point.
 
 Checkpoints: v7 checkpoints load fully (gate included); v6-format
 checkpoints (``rebar8_v6_clean.pt`` and the codegen SFT outputs) load the
 base and leave the gate at its zero-init identity, which is the clean
-base — attach a trained gate with ``load_gate()``.
+base, attach a trained gate with ``load_gate()``.
 """
 import os
 import sys
@@ -168,7 +168,7 @@ def load_model(ckpt, dev=None):
     Returns ``(model, ck)``. A v7 checkpoint loads base + gate together; a
     v6 checkpoint loads the base and leaves ``model.copy_gate`` at its
     zero-init identity (gate off). The model comes back in eval mode with
-    parameters frozen — trainers re-enable what they need.
+    parameters frozen, trainers re-enable what they need.
     """
     dev = _default_dev(dev)
     ck = torch.load(ckpt, map_location=dev, weights_only=False)
@@ -206,7 +206,7 @@ def load_gate(model, path=None):
 
 
 def decode(model, ids, n, topk=0, temperature=0.9, index=None, stop=None):
-    """Autoregressive byte decode with the copy gate live — the v7 decoder.
+    """Autoregressive byte decode with the copy gate live, the v7 decoder.
 
     ``ids`` is a 1-D tensor of prompt bytes. A streaming ``ByteIndex``
     carries across steps, so anything the model repeats from the prompt

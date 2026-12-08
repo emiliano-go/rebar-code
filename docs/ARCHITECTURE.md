@@ -2,7 +2,7 @@
 
 Codebase-conditioned generation over the REBAR byte model: a 3.1M-param
 byte LM emits grounded FastAPI endpoints conditioned on a real
-repository. This document states the architecture of the branch — the
+repository. This document states the architecture of the branch, the
 seam, the core it stands on, the decoders, the data path, and the
 measurement instruments.
 
@@ -41,7 +41,7 @@ the model, decoder and eval paths stay importable.
 pin; commit the gitlink to adopt it.
 
 **One copied file.** `model/rebarloop_fast.py` is a copy of the base decoder
-whose loop body is required to stay byte-identical — only its import
+whose loop body is required to stay byte-identical, only its import
 block differs (it goes through the seam). `model/sync_test.py` enforces this
 from the `dev = "cuda"` marker onward, and checks every seam export
 still resolves, so drift between the repos fails loudly instead of
@@ -67,7 +67,7 @@ silently.
 
 **Seam policy.** `load_model` always builds `Rebar7`: a v7 checkpoint
 comes back with its trained gate, a v6 checkpoint leaves
-`copy_gate` at its zero-init identity — the clean base.
+`copy_gate` at its zero-init identity, the clean base.
 `research/widen_test.py` and `research/mem_tokens.py` deliberately stay on the gate-less
 `Rebar6`, because their batteries must not carry copy parameters.
 

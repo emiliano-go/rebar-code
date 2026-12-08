@@ -4,7 +4,7 @@ Ported from rebar/decode7.py onto the codegen seam: the model loads through
 core.load_model (a v7 checkpoint carries base + gate together), decoding
 runs through core.decode (the streaming ByteIndex carries across steps, so
 anything the model repeats from the prompt or from its own earlier output
-can be written back verbatim through the gate). No KV cache -- the prefix
+can be written back verbatim through the gate). No KV cache, the prefix
 is recomputed every step, which is fine for demos of a few hundred bytes.
 
 The graphed loop for longer runs is rebarloop_fast.FastLoop.
