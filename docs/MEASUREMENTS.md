@@ -79,6 +79,63 @@ side. The engine is worth keeping because it turns "what can this model do for
 this codebase" into a coverage report that needs no checkpoint and a ladder
 that refuses to call a parse a success.
 
+## The training pass, 08/12/26
+
+Question: is the ceiling the 3.1 M parameters, or the 642 KB the branch had
+fine-tuned them on?
+
+Measured start, on held-out code (`plain/code-val`, a different corpus from the
+harness): base `rebar8_v6_clean.pt` at 5.4005 nats/byte against a uniform 5.545,
+and `codegen_fa_bal.pt` (500 steps on 642 KB) at 2.7945. The weights had seen
+almost no Python, which is a data gap, not a capacity gap.
+
+Two measurements shaped the loop in `training/codegen_train.py`. The step is
+launch-bound, not compute-bound: 0.340 s for 8 rows and 0.342 s for 16 at seq
+512, with ~2700 `mm` and 20 000 `mul` launches per step and CPU time six times
+the CUDA time. Rows per launch are therefore nearly free and the batch is set by
+memory; bf16 autocast is what makes 32 rows fit, at 160 MB/hour against 86. seq
+1024 batch 8 costs 0.674 s for the tokens seq 512 batch 16 does in 0.342 s.
+`torch.compile` was measured too and is worse here (0.04x).
+
+Two legs, same core and window reader, AdamW with warmup and cosine:
+
+| Leg | Steps | Peak lr | Bytes seen | code-val CE | bits/byte |
+|---|---|---|---|---|---|
+| 1 | 8000 | 5e-4 | 131 MB | 0.7349 | 1.02 |
+| 2 | +5000 | 2.5e-4 | 213 MB | 0.6873 | 0.95 |
+
+The curve in the order it was taken: 1.78 at 4 MB, 1.35 at 16 MB, 1.01 at 33 MB,
+0.82 at 70 MB, 0.735 at 131 MB, 0.687 at 213 MB. The marginal gain per byte fell
+about elevenfold between the legs, and train loss tracked val throughout (EMA
+0.7275 against 0.6873), so the second leg optimised inside capacity rather than
+fitting the sample.
+
+The same checkpoints on the harness corpus, cold / trainidx / streamidx:
+
+| Checkpoint | cold | trainidx | streamidx |
+|---|---|---|---|
+| recorded base (v7) | - | 3.7168 | 3.2349 |
+| leg 1 | 1.2769 | 1.0871 | 1.0012 |
+| leg 2 | 1.1974 | 1.0360 | 0.9479 |
+
+Streamidx keeps hit rate 0.7017 and copy precision 0.7896 unchanged: the gate is
+untouched, so the whole gain is the weights.
+
+Generation, 160 bytes continuing a held-out OpenCL header: `codegen_fa_bal.pt`
+returns `# type: ignore` in a loop, while `codegen_big2.pt` continues the
+preprocessor — `#if defined(CL_NO_ICD_DISPATCH_EXTENSION_PROTOTYPES)` and a
+matching `#  define CL_IC`. The 500-step checkpoint was memorising one project;
+the 13 000-step one continues code it has never seen.
+
+Reading: 3.1 M parameters is worth 0.95 bits per byte of held-out code, and the
+returns are already falling steeply. A third leg would buy roughly 0.02-0.03
+nats, so the next real gain is architectural or a better-matched corpus, not
+more of the same data.
+
+Checkpoints: leg 1 `/data/ornith-byte/runs/codegen_leg1.pt`, leg 2
+`/data/ornith-byte/runs/codegen_big2.pt`, logs `/data/ornith-byte/runs/codegen_big.jsonl`
+and `codegen_leg2.jsonl`.
+
 ## Running
 
 ```bash
