@@ -95,16 +95,35 @@ def score(text, task):
     got = int(answers[0]) if answers else None
     steps = [apply_op(int(a), op, int(b)) == int(c)
              for a, op, b, c in STEP_RE.findall(clean)]
+    printed, ok, want = len(steps), sum(steps), len(task["steps"])
     return {
         "answer": got,
         "answer_ok": got is not None and got == task["value"],
         "has_ans": got is not None,
-        "steps_printed": len(steps),
-        "steps_ok": sum(steps),
-        "steps_expected": len(task["steps"]),
+        "steps_printed": printed,
+        "steps_ok": ok,
+        "steps_expected": want,
+        # A model that loops prints more reductions than the task holds, so raw
+        # counts over-credit it. Precision asks how much of what it wrote was
+        # true; recall asks how much of the work it reached. Only the pair means
+        # anything, and neither can be pushed up by writing more.
+        "step_precision": ok / printed if printed else 0.0,
+        "step_recall": min(1.0, ok / want) if want else 0.0,
         "chain_ok": bool(steps) and all(steps) and got == task["value"],
-        "steps_correct_all": len(steps) == len(task["steps"]) and all(steps),
+        "steps_correct_all": printed == want and printed > 0 and all(steps),
     }
+
+
+def depth_budget(cap, depth):
+    """Bytes to generate for one task at this depth.
+
+    A depth-d chain writes 2^d-1 reductions of about eleven bytes each plus the
+    header, so a fixed budget either truncates deep chains or wastes shallow
+    ones. It matters because decode recomputes the prefix every step: cost grows
+    with the square of the budget, so an over-generous depth-5 budget buys
+    nothing and costs minutes.
+    """
+    return min(cap, 80 + 72 * depth)
 
 
 def run_model(ckpt, depths, per_depth, gen_bytes, topk, temperature, seed,
@@ -116,13 +135,14 @@ def run_model(ckpt, depths, per_depth, gen_bytes, topk, temperature, seed,
     rows = []
     t0 = time.time()
     for depth in depths:
+        budget = depth_budget(gen_bytes, depth)
         for _ in range(per_depth):
             task = sample_task(rng, depth)
             ids = torch.tensor([BOS] + list(("E %s\n" % task["expr"]).encode()),
                                dtype=torch.long, device=dev)
             votes, best = {}, None
             for k in range(samples):
-                gen, hits = decode(model, ids, gen_bytes,
+                gen, hits = decode(model, ids, budget,
                                    topk=0 if k == 0 else topk,
                                    temperature=temperature, stop=EOT)
                 text = bytes(b for b in gen if b < 256).decode("utf-8", "replace")
@@ -143,11 +163,12 @@ def run_model(ckpt, depths, per_depth, gen_bytes, topk, temperature, seed,
                          "truth": task["value"]})
             rows.append(best)
         done = [r for r in rows if r["depth"] == depth]
-        print("  depth %d: answer %d/%d  chain %d/%d  steps %d/%d  format %d/%d"
+        print("  depth %d: answer %d/%d  chain %d/%d  prec %.2f  recall %.2f"
+              "  format %d/%d"
               % (depth, sum(r["answer_ok"] for r in done), len(done),
                  sum(r["chain_ok"] for r in done), len(done),
-                 sum(r["steps_ok"] for r in done),
-                 sum(r["steps_expected"] for r in done),
+                 sum(r["step_precision"] for r in done) / len(done),
+                 sum(r["step_recall"] for r in done) / len(done),
                  sum(r["has_ans"] for r in done), len(done)))
         sys.stdout.flush()
     return {
@@ -160,11 +181,19 @@ def run_model(ckpt, depths, per_depth, gen_bytes, topk, temperature, seed,
         "format_ok": sum(r["has_ans"] for r in rows),
         "steps_ok": sum(r["steps_ok"] for r in rows),
         "steps_expected": sum(r["steps_expected"] for r in rows),
+        "step_precision": sum(r["step_precision"] for r in rows) / len(rows),
+        "step_recall": sum(r["step_recall"] for r in rows) / len(rows),
         "by_depth": {str(d): {
             "n": sum(1 for r in rows if r["depth"] == d),
             "answer_ok": sum(r["answer_ok"] for r in rows if r["depth"] == d),
             "chain_ok": sum(r["chain_ok"] for r in rows if r["depth"] == d),
             "format_ok": sum(r["has_ans"] for r in rows if r["depth"] == d),
+            "step_precision": (sum(r["step_precision"] for r in rows
+                                   if r["depth"] == d)
+                               / max(1, sum(1 for r in rows if r["depth"] == d))),
+            "step_recall": (sum(r["step_recall"] for r in rows
+                                if r["depth"] == d)
+                            / max(1, sum(1 for r in rows if r["depth"] == d))),
         } for d in depths},
         "rows": rows,
     }

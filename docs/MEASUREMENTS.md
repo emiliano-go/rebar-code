@@ -151,6 +151,76 @@ each imports the core through `model/core.py`, which resolves the base
 `/data/ornith-byte/rebar8_v6_clean.pt`; copy-gate diagnostics use
 `/data/ornith-byte/rebar8_copygate.pt`.
 
+## The arithmetic-reasoning pass, 08/12/26
+
+Question: can 3.1 M byte parameters do multi-step arithmetic, and does a worked
+solution in the training text teach the arithmetic or only the shape of one?
+
+Three arms, same core. `codegen/reason_eval.py` generates its own tasks, so the
+test is not the training file; answers are exact and every reduction is checked
+with Python. Byte CE below is held-out.
+
+| Arm | Corpus | Steps | Held-out byte CE |
+| --- | --- | --- | --- |
+| code base | none | – | – |
+| mixed depths 2-5 | `expr-cot-train`, 24 MB | 4000 | 2.505 → 0.851 at step 250 → **1.196** at 4000 |
+| shallow depths 2-3 | `expr-shallow`, 7.8 MB | 1800 | 3.228 → 0.323 at step 150 → **0.2547** at 1800 |
+
+The mixed arm's held-out curve turns upward at step 250 and climbs while train
+loss falls to 0.28: it is fitting the file, not the arithmetic. The shallow
+arm's falls throughout.
+
+| Arm | d2 | d3 | d4 | d5 | exact chains |
+| --- | --- | --- | --- | --- | --- |
+| code base | 0/4 | 0/4 | 0/4 | 0/4 | 0/16 |
+| mixed, 24 MB | 0/4 | 1/4 | 0/4 | 0/4 | **0/16** |
+| shallow, 7.8 MB | **6/6** | **6/6** | 0/6 | 0/6 | **12/24** |
+
+"Exact chain" means the number of reductions printed equals the number the
+expression needs and every one is arithmetically true. It is the only column
+that cannot be earned by writing more lines, and it is why step precision and
+recall are reported as a pair: a model that loops inflates both.
+
+Two failure modes, both structural rather than arithmetic.
+
+The mixed model, at `E (7+7)`, which needs one reduction:
+
+```
+S 7+7=14
+S 7+7=14
+S 14*14=196
+ANS 196
+```
+
+Every printed line is true and the second reduction does not exist. Precision
+1.00, recall 1.00, exact chains 0/4, answer wrong. A copy engine reproduces the
+shape of a worked solution, copies an operand into a reduction that the
+expression never asked for, and answers consistently with its own fabrication.
+
+The shallow model, at a depth-4 expression needing fifteen reductions:
+
+```
+S 4*9=36
+S 5+8=13
+S 36*13=432
+ANS 432          (truth -440)
+```
+
+Depths 2 and 3 are exact -- right reductions, right order, right answer, 12 of
+12, and every one of them a problem the model did not train on. At depths 4 and
+5 (never trained) step precision is 0.94 and 1.00: every reduction it writes is
+true, and it stops at a trained chain length and answers from the partial value.
+
+Reading: 3.1 M parameters learn exact multi-step integer arithmetic when the
+depths are inside what they can hold, and the boundary is chain-length
+extrapolation rather than calculation. Given a mixed curriculum the same
+capacity goes into the format instead, which is what 0 exact chains with every
+line true looks like from the outside.
+
+Artifacts: `runs/codegen_cot.pt`, `runs/codegen_shallow.pt`, evaluations in
+`runs/reason_{base,cot,shallow}.json`, logs beside them. The shallow corpora are
+built by `training/codegen_reason_corpus.py`.
+
 ## History
 
 The seven original commits (corpus v1 through `mem_tokens`) are
