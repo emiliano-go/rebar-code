@@ -1,2 +1,8 @@
 __pycache__/
 *.pyc
+.ruff_cache/
+.venv/
+*.pt
+*.ckpt
+*.log
+.DS_Store

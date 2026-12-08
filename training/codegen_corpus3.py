@@ -1,10 +1,12 @@
 """fa-balanced corpus: app files oversampled x5 and interleaved with the
 framework files, so the app's endpoint style gets ~50% of the training
 signal instead of 1/28 by volume (measured imbalance, 06/12/26)."""
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "model"))
 from core import PlainWriter
 
 APP = Path("/home/eclipse/Documents/GitHub/ego-backdoor")

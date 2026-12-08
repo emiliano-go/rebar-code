@@ -17,10 +17,12 @@ Run: python codegen_corpus.py
 """
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "model"))
 from core import PlainWriter  # noqa: E402
 
 SRC = Path("/home/eclipse/Documents/GitHub/harness")

@@ -35,7 +35,7 @@ base — attach a trained gate with ``load_gate()``.
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root
 
 
 def _usable(root):
@@ -59,8 +59,8 @@ def _usable(root):
 # checkout won, so a measurement can state what it was measured against.
 _CANDIDATES = [
     ("REBAR_HOME", os.environ.get("REBAR_HOME")),
-    ("submodule", os.path.join(HERE, "vendor", "rebar")),
-    ("sibling", os.path.join(HERE, os.pardir, "rebar")),
+    ("submodule", os.path.join(ROOT, "vendor", "rebar")),
+    ("sibling", os.path.join(ROOT, os.pardir, "rebar")),
 ]
 REBAR = None
 REBAR_SOURCE = None
@@ -99,7 +99,7 @@ for _p in reversed([p for p in _BASE_PATHS if os.path.isdir(p)]):
 # base is the vendor submodule.
 BYTE_AGENT_SRC = os.environ.get("BYTE_AGENT_SRC")
 if not BYTE_AGENT_SRC:
-    for _parent in (os.path.dirname(REBAR), os.path.dirname(HERE)):
+    for _parent in (os.path.dirname(REBAR), os.path.dirname(ROOT)):
         _cand = os.path.join(_parent, "eclipse", "src")
         if os.path.isdir(_cand):
             BYTE_AGENT_SRC = _cand

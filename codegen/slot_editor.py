@@ -30,6 +30,7 @@ import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, os.pardir, "model"))
 from core import load_gate, load_model  # noqa: E402
 from obindex import ByteIndexV2, key_hashes, prefill_v2  # noqa: E402
 

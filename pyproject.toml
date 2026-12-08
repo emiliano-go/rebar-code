@@ -1,0 +1,24 @@
+# This repository is not the distributable package: it is the codegen branch of
+# rebar. This file carries project metadata and lint configuration only, so
+# there is deliberately no build-system here.
+
+[project]
+name = "rebar-code"
+version = "0.1.0"
+description = "The codegen branch of rebar: codebase-conditioned generation over the byte model, and the wall it hits measured."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "Emiliano", url = "https://github.com/emiliano-go" }]
+
+[project.urls]
+Homepage = "https://github.com/emiliano-go/rebar-code"
+Architecture = "https://github.com/emiliano-go/rebar-code/blob/master/docs/ARCHITECTURE.md"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E402"]
