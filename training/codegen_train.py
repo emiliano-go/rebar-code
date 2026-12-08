@@ -65,9 +65,10 @@ def loss_of(model, ids, amp):
 def val_ce(model, va, args, n=64):
     tot, npos = 0.0, 0
     model.eval()
-    for i in range(0, min(n, len(va)), 8):
+    nv = min(n, len(va))
+    for i in range(0, nv, 8):
         ids = torch.from_numpy(
-            np.stack([va[j][0] for j in range(i, min(i + 8, n))])).long().to("cuda")
+            np.stack([va[j][0] for j in range(i, min(i + 8, nv))])).long().to("cuda")
         out = model(ids, ids_cpu=ids.cpu(), persistent_index=None)
         lg = (out[0] if isinstance(out, tuple) else out).float()
         tgt = ids[:, 1:].reshape(-1)
