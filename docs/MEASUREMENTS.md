@@ -221,6 +221,35 @@ Artifacts: `runs/codegen_cot.pt`, `runs/codegen_shallow.pt`, evaluations in
 `runs/reason_{base,cot,shallow}.json`, logs beside them. The shallow corpora are
 built by `training/codegen_reason_corpus.py`.
 
+### Selection and continuation do not repair the chain-length stop, 18/12/26
+
+Two inference-time repairs were tried on the shallow model at depth 4, where it
+stops early with every printed line true. Four tasks, four samples each, all
+selectors scored on the same samples:
+
+| selector | exact answer | exact chain |
+|---|---|---|
+| greedy first sample | 0/4 | 0/4 |
+| majority answer (self-consistency) | 0/4 | 0/4 |
+| arithmetic verifier | 0/4 | 0/4 |
+
+The verifier prefers a complete checked chain, then one whose printed work is
+internally consistent (every reduction true, the answer equal to the last
+reduction), then the most complete chain. Step precision stayed 1.00 and recall
+0.43 across the samples: every sample stops at the same trained chain length, so
+there is nothing for a selector to choose between.
+
+Continuation was tried the other way: strip the premature `ANS` line and decode
+again from the accumulated text, up to two rounds, on three tasks. Every round
+re-emitted the same `ANS` line and added no reduction. The model treats the
+answer line as the end of the document, so this format offers no
+in-distribution continuation cue.
+
+Reading: the boundary is a stop, not a doubt. Sampling and re-prompting produce
+more documents of the same length; the honest fix is training at the depth (or
+a curriculum that does not cap chain length), not a selector. The measurement is
+kept because it can be repeated: `codegen/reason_eval.py --samples N --select all`.
+
 ## History
 
 The seven original commits (corpus v1 through `mem_tokens`) are
