@@ -57,6 +57,22 @@ def test_context_selection():
     gate("unseen ctx still hits", bool(hitC[0]) and int(simC[0]) == 3)
 
 
+def test_short_context():
+    """A prompt shorter than k + ctx still retrieves: the tail is compared.
+
+    gen_span hands a live context that is as short as the prompt when the
+    prompt is short, and retrieve used to require exactly ctx columns.
+    """
+    ix = ByteIndexV2(table_bits=8, k=4, cands=4, ctx=4, device="cpu")
+    key = torch.tensor([222222])
+    ix.store_bulk(key, torch.tensor([65]), torch.tensor([[1, 2, 3, 4]]))
+    nb, hit, sim = ix.retrieve(key, torch.tensor([[3, 4]]))
+    gate("short context still hits", bool(hit[0]) and int(nb[0]) == 65,
+         "hit=%s nb=%d" % (bool(hit[0]), int(nb[0])))
+    gate("short context compares the stored tail", int(sim[0]) == 2,
+         "sim=%d" % int(sim[0]))
+
+
 def test_dedup_latest_wins():
     """Same (key, next byte) seen twice: one candidate, latest context."""
     ix = ByteIndexV2(table_bits=8, k=4, cands=4, ctx=4, device="cpu")
@@ -127,11 +143,17 @@ def test_prefill_repeat_pattern():
         def __getitem__(self, i):
             return (self.items[i], 0, 0)
     ds = DS([w1[0], w2[0]])
-    import textshards
-    orig = textshards.PlainDataset
-    textshards.PlainDataset = lambda d, seq_len: ds
+    # prefill_v2 reads the corpus through textshards when the base ships it,
+    # and through the branch's plainshards reader when it does not. Patch
+    # whichever one this checkout would use, so the test runs in both.
+    try:
+        import textshards as reader
+    except ImportError:
+        import plainshards as reader
+    orig = reader.PlainDataset
+    reader.PlainDataset = lambda d, seq_len: ds
     n = obindex.prefill_v2(M(), ix, "fake", batch=8)
-    textshards.PlainDataset = orig
+    reader.PlainDataset = orig
     gate("prefill stored rows", ix.occupancy() > 0, "occ=%d" % ix.occupancy())
     # query 'ABCD' with ABCD-style context -> next 'A'; with other ctx, still hit
     nb, hit, sim = ix.retrieve(torch.tensor([py_hash([65, 66, 67, 68])]),
@@ -146,6 +168,7 @@ def test_prefill_repeat_pattern():
 if __name__ == "__main__":
     test_key_hashes()
     test_context_selection()
+    test_short_context()
     test_dedup_latest_wins()
     test_eviction_last_c()
     test_no_false_positive()

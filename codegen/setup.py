@@ -131,8 +131,37 @@ def check_index():
                 required=False)
 
 
+def check_model_deps():
+    """The modules the model-fill path imports beyond torch itself."""
+    src = os.environ.get("BYTE_AGENT_SRC")
+    if src and os.path.isdir(src) and src not in sys.path:
+        sys.path.insert(0, src)
+    missing = []
+    try:
+        import byte_agent  # noqa: F401
+    except Exception:
+        missing.append("byte_agent")
+    try:
+        import textshards  # noqa: F401
+        reader = "textshards"
+    except Exception:
+        try:
+            import plainshards  # noqa: F401
+            reader = "plainshards"
+        except Exception:
+            reader = "none"
+            missing.append("textshards/plainshards")
+    if missing:
+        return Step("model deps", False, "missing " + ", ".join(missing),
+                    "only code_generate's model fills need them: set "
+                    "BYTE_AGENT_SRC to the directory holding byte_agent; "
+                    "model/plainshards.py reads the index without textshards",
+                    required=False)
+    return Step("model deps", True, "byte_agent, %s" % reader, required=False)
+
+
 def check_lint():
-    found = {name: bool(_which(name)) for name in LINT_ENGINES}
+    found = {name: _runs(name) for name in LINT_ENGINES}
     return Step("lint engines", any(found.values()),
                 ", ".join("%s=%s" % (name, "yes" if there else "no")
                           for name, there in found.items()),
@@ -140,16 +169,49 @@ def check_lint():
                 required=False)
 
 
-def _which(name):
+def _runs(name):
+    """Whether the named engine exists AND starts.
+
+    A pyenv/mise shim can sit on PATH while the command it fronts is not
+    installed for this interpreter, so ``shutil.which`` alone would report a
+    linter that ``code_review`` cannot actually run. This interpreter's own
+    bin/ is tried first, then PATH, and the first one that answers counts.
+    """
+    for exe in _candidates(name):
+        try:
+            done = subprocess.run([exe, "--version"], capture_output=True,
+                                  timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            return True
+    return False
+
+
+def _candidates(name):
+    """Executables a tool name may resolve to, this interpreter's first.
+
+    A venv that was not activated keeps its bin/ off PATH, so
+    ``.venv/bin/python codegen/setup.py`` would otherwise report the very
+    linters installed in that venv as missing. PATH follows, so a tool from
+    outside the venv still counts when the venv does not carry it.
+    """
     import shutil
-    return shutil.which(name)
+    out = []
+    for found in (os.path.join(os.path.dirname(sys.executable), name),
+                  shutil.which(name)):
+        if (found and found not in out and os.path.isfile(found)
+                and os.access(found, os.X_OK)):
+            out.append(found)
+    return out
 
 
 def check_venv():
     path = os.path.join(ROOT, ".venv", "bin", "python")
     return Step("checkout .venv", os.path.exists(path),
                 path if os.path.exists(path) else "absent",
-                "codegen/serve prefers it when present; optional",
+                "python3 -m venv .venv && .venv/bin/pip install torch "
+                "numpy pyflakes ruff; codegen/serve prefers it when present",
                 required=False)
 
 
@@ -185,7 +247,7 @@ def main(argv=None):
 
     steps = [check_python(), check_base(), check_pin(), check_gitlink(),
              check_base_tools(), check_torch(), check_checkpoint(),
-             check_index(), check_lint(), check_venv()]
+             check_index(), check_model_deps(), check_lint(), check_venv()]
     if args.smoke:
         steps.append(smoke_mcp())
         steps.append(smoke_shapes())

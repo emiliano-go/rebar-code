@@ -12,6 +12,11 @@ ROOT="$(cd "$HERE/.." && pwd)"
 
 if [ -x "$ROOT/.venv/bin/python" ]; then
   PY="$ROOT/.venv/bin/python"
+  # A venv that was not activated keeps its bin/ off PATH. The server finds
+  # linters by name and the base runs pyflakes through REBAR_VERIFY_PYTHON,
+  # so name both explicitly rather than reporting installed tools missing.
+  PATH="$(dirname "$PY"):$PATH"
+  export PATH
 elif command -v python3 >/dev/null 2>&1; then
   PY="python3"
 else

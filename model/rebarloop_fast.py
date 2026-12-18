@@ -175,7 +175,7 @@ class FastLoop:
                 # Un-stabilised looping diverges (CE becomes NaN by two passes),
                 # because each pass adds a residual and the norm compounds. Rescale
                 # to the pre-loop magnitude so the passes can only change the
-                # DIRECTION of the state, not its size -- the standard
+                # DIRECTION of the state, not its size, the standard
                 # norm-preserving iteration. Skipped when npass == 1, so single
                 # pass stays bit-identical.
                 nx = x.norm(dim=-1, keepdim=True)
@@ -223,7 +223,7 @@ class FastLoop:
 
         The per-byte index is not part of this state. A long prefill stores into
         persistent_index, not into the loop's ByteIndex, so after adopting the
-        copy gate knows only the bytes generated since the join -- it cannot
+        copy gate knows only the bytes generated since the join: it cannot
         copy out of the prefill. That is a property of the index, not of the
         state handoff.
         """
@@ -276,7 +276,7 @@ class FastLoop:
         self.tile_n = 0
         if m.zp_w is not None:
             w = torch.softmax(m.zp_w, dim=0)
-            z = sum(w[l] * self.hs[:, l] / self.tile for l in range(self.L))
+            z = sum(w[l_] * self.hs[:, l_] / self.tile for l_ in range(self.L))
         else:
             z = self.hs.mean(1) / self.tile
         z = torch.tanh(z)
@@ -382,7 +382,7 @@ class FastLoop:
 
 
 def load_model(path="/data/ornith-byte/rebar8_v7.pt"):
-    ck = torch.load(path, map_location=dev, weights_only=False)
+    ck = torch.load(path, map_location=dev, weights_only=True)
     # The checkpoint names its own architecture: Rebar6 arms carry `overrides`
     # and no arm_kw, Rebar7 arms carry arm_kw. Reading the arch from the file is
     # the difference between loading final_ts.pt and a KeyError.
@@ -395,7 +395,7 @@ def load_model(path="/data/ornith-byte/rebar8_v7.pt"):
     # with its own graphed decode path.
     # Geometry comes from the weights when the file does not record it. A
     # checkpoint that stores d but not heads would otherwise be built at the
-    # default 8 heads -- head_dim 16 -- while its q_norm is 32 wide, and
+    # default 8 heads, head_dim 16, while its q_norm is 32 wide, and
     # load_state_dict fails on every attention tensor. head_dim is the width of
     # q_norm; heads is d / head_dim.
     sd = ck["model"]

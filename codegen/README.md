@@ -14,8 +14,8 @@ find out what it can generate for it, and where it stops.
 | `codeinspect.py` | Grounded repository inspection behind the MCP tools: AST facts and a bounded call-site scan, plus the base's review/outline/scaffold wrapped over disk targets |
 | `server.py` | The MCP stdio server: `code_status`, `code_review`, `code_outline`, `code_explain`, `code_scaffold`, `code_generate` as newline-delimited JSON-RPC |
 | `server_test.py` | The MCP contract test: handshake, six tools with schemas, one round trip per tool, and JSON-RPC errors |
-| `serve` | The executable launcher: resolves its own directory, prefers the checkout's `.venv`, falls back to `python3` |
-| `setup.py` | Setup/smoke check: base checkout and pin, base tools, optional torch and checkpoints; `--smoke` round-trips every MCP tool and discovers shapes |
+| `serve` | The executable launcher: resolves its own directory, prefers the checkout's `.venv`, puts its `bin/` on PATH, falls back to `python3` |
+| `setup.py` | Setup/smoke check: base checkout and pin, base tools, optional torch, checkpoint, retrieval index, model deps and lint engines; `--smoke` round-trips every MCP tool and discovers shapes |
 | `shapegen_bench.py` | The reproducible before/after measurement for the complex-slot and repair paths, with negative controls; needs no checkpoint |
 | `shapegen_test.py`, `shapegen_complex_test.py` | The recorded-baseline regression suite and the suite for the complex/repair additions |
 

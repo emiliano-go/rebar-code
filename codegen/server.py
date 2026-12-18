@@ -30,6 +30,7 @@ stdout: a stray print corrupts the stream, so human text goes to stderr.
 import json
 import os
 import shutil
+import subprocess
 import sys
 import traceback
 
@@ -37,6 +38,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "model"))
+
+# The base runs pyflakes through this interpreter when it is named. This
+# process already is the checkout's interpreter, so name it: a venv that was
+# not activated would otherwise hide its own pyflakes from code_review.
+os.environ.setdefault("REBAR_VERIFY_PYTHON", sys.executable)
+# The base finds ruff and node by name, so this interpreter's bin/ must win
+# over an unactivated venv or a stale shim that cannot start.
+_BIN = os.path.dirname(sys.executable)
+if _BIN and _BIN not in os.environ.get("PATH", "").split(os.pathsep):
+    os.environ["PATH"] = _BIN + os.pathsep + os.environ.get("PATH", "")
 
 import codeinspect  # noqa: E402
 import rebar_paths  # noqa: E402
@@ -342,10 +353,34 @@ def do_status(_args):
         report["torch"] = getattr(torch, "__version__", "present")
     except Exception:
         report["torch"] = ""
-    report["lint"] = {name: bool(shutil.which(name))
+    report["lint"] = {name: bool(_tool(name))
                       for name in ("ruff", "pyflakes", "pytest")}
     report["server"] = SERVER_INFO
     return report
+
+
+def _tool(name):
+    """The executable a tool name resolves to, if it actually starts.
+
+    ``codegen/serve`` starts the server with the checkout's interpreter. If
+    that venv was not activated its ``bin/`` is not on PATH, and reporting an
+    installed linter as missing would be a lie about this process's own
+    environment. A shim that is on PATH but exits non-zero (an uninstalled
+    pyenv/mise version) is reported as missing for the same reason.
+    """
+    found = shutil.which(name)
+    if not found:
+        beside = os.path.join(os.path.dirname(sys.executable), name)
+        if os.path.isfile(beside) and os.access(beside, os.X_OK):
+            found = beside
+    if not found:
+        return None
+    try:
+        done = subprocess.run([found, "--version"], capture_output=True,
+                              timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return found if done.returncode == 0 else None
 
 
 def do_review(args):

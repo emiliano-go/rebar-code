@@ -164,7 +164,13 @@ class ByteIndexV2:
         slots = keys % self.size
         fp = self.fp[slots]                                  # (n, C)
         hit = fp == keys.unsqueeze(1)                        # (n, C)
-        sims = (self.cx[slots] == ctxs.unsqueeze(1)).sum(-1)  # (n, C)
+        # A live context can be shorter than self.ctx when the prompt is
+        # shorter than k + ctx. The bytes that precede the key are the TAIL
+        # of the stored context, so compare the rightmost columns instead of
+        # requiring an exact width.
+        width = min(ctxs.shape[1], self.ctx)
+        stored = self.cx[slots][..., self.ctx - width:]     # (n, C, width)
+        sims = (stored == ctxs[:, -width:].unsqueeze(1)).sum(-1)  # (n, C)
         sims = torch.where(hit, sims, torch.full_like(sims, -1))
         best = torch.argmax(sims, dim=1)                     # (n,)
         hit_any = hit.any(dim=1)
@@ -178,6 +184,23 @@ class ByteIndexV2:
         return int((self.fp != -1).sum().item())
 
 
+def plain_dataset(train_dir, seq_len=1024):
+    """The plain-corpus reader: textshards when present, else the local one.
+
+    The base dropped ``textshards`` in its 08/12 restructure, but the
+    retrieval index under ``REBAR_MODEL_DIR/plain`` is still written in that
+    on-disk format. ``plainshards`` reads the same manifest/memmap layout, so
+    the index path keeps working on a base that no longer ships the training
+    reader.
+    """
+    try:
+        import textshards
+    except ImportError:
+        from plainshards import PlainDataset
+        return PlainDataset(train_dir, seq_len=seq_len)
+    return textshards.PlainDataset(train_dir, seq_len=seq_len)
+
+
 def prefill_v2(model, bidx, train_dir, batch=8, tile=None, reverse=False):
     """Stream a plain corpus through the index: keys stored at tile ends
     (causal within each window), contexts = the ctx bytes ending right
@@ -188,10 +211,9 @@ def prefill_v2(model, bidx, train_dir, batch=8, tile=None, reverse=False):
     last-C eviction the app wins the contested slots instead of being
     evicted by the 28:1 framework volume.
     """
-    import textshards
     tile = tile or model.tile
     k, ctx = bidx.k, bidx.ctx
-    ds = textshards.PlainDataset(train_dir, seq_len=1024)
+    ds = plain_dataset(train_dir, seq_len=1024)
     n = len(ds)
     starts = list(range(0, n, batch))
     if reverse:
