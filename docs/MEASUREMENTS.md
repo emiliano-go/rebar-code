@@ -221,6 +221,111 @@ Artifacts: `runs/codegen_cot.pt`, `runs/codegen_shallow.pt`, evaluations in
 `runs/reason_{base,cot,shallow}.json`, logs beside them. The shallow corpora are
 built by `training/codegen_reason_corpus.py`.
 
+## The reasoning-into-codegen pass, 17/12/26
+
+Question: the arithmetic pass says short chains are exact and long ones fail by
+chain-length extrapolation, not by calculation. Can codegen use that without a
+stronger model?
+
+The design follows from a re-measurement first. `codegen_shallow.pt` on
+`codegen/reason_eval.py`, RTX 3070, 64 generated tasks, seed 0:
+
+| Depth | Answer | Exact chain | Step precision | Step recall |
+|---|---|---|---|---|
+| 2 | 16/16 | 16/16 | 1.00 | 1.00 |
+| 3 | 15/16 | 15/16 | 0.98 | 0.98 |
+| 4 | 1/16 | 1/16 | 1.00 | 0.43 |
+| 5 | 0/16 | 0/16 | 0.96 | 0.19 |
+
+The documented boundary reproduces on this machine: precision stays near 1
+while recall collapses, so deep failures are the chain stopping early, not bad
+arithmetic. The consequence for codegen is to keep each step short and verify
+it, not to ask for a longer chain.
+
+Two general improvements in `codegen/shapegen.py`, both deterministic and both
+opt-in so the recorded baseline is byte-identical:
+
+1. **Complex shapes and slots** (`--slot-mode complex`, `--include-classes`):
+   multi-line statements, statements nested inside control flow, signature
+   defaults/annotations/return, and class-body statements become slots. Shape
+   metadata now records async, decorators, return annotation, nesting depth and
+   the real qualname (`Store.load`, not `class.load`). The same pass fixed a
+   real-tree crash: `textwrap.dedent` leaves a method indented when its
+   docstring has unindented lines (25 of 16 299 stdlib definitions), so
+   `_dedent_source` strips the definition's own indentation instead.
+2. **Bounded AST-checked repair and a verified step loop**
+   (`--repair-budget`, `--verify-steps`, `--max-attempts`, `--step-budget`):
+   a fill is parsed before it is committed, a deletion is refused even though
+   it parses, a retry is bounded, and a failed fill is reverted. After the
+   fills, repair tries revert sets ordered by the parse error's line and by
+   empty fills, accepting a move only when it strictly improves the ladder.
+   A repair that only restores the original is reported `repaired_unchanged`;
+   `solved` requires `structure` *and* a changed fill.
+
+Coverage, the same shapes on both sides, `python3 codegen/shapegen_bench.py`
+(limit 2000 shapes per tree):
+
+| Tree | Legacy slots | Complex slots | Definitions legacy missed | Multi-line | Nested | Signature |
+|---|---|---|---|---|---|---|
+| `/usr/lib/python3.14` | 3282 | 8134 | 341 | 314 | 4435 | 305 |
+| sibling `rebar` checkout | 4447 | 12009 | 254 | 1002 | 6795 | 440 |
+| this checkout | 896 | 2076 | 44 | 287 | 926 | 117 |
+
+"Definitions legacy missed" counts shapes where the baseline found no slot and
+the complex derivation found at least one. With classes included and no
+statement cap, the stdlib offers 8713 slots and 197 class shapes, the sibling
+16205 and 105, this checkout 3409 and 23.
+
+Fills on 60 stdlib shapes (182 slots), deterministic generators, repair budget
+0 against 16. `structure`/`literal` are the ladder rungs; `solved` means
+structure and at least one changed fill:
+
+| Generator | Structure b=0 | Solved b=0 | Structure b=16 | Solved b=16 | Literal b=16 |
+|---|---|---|---|---|---|
+| identity (no substitution) | 60/60 | 0 | 60/60 | 0 | 60 |
+| empty | 0/60 | 0 | 60/60 | 0 | 60 |
+| mutant (every other slot deleted) | 0/60 | 0 | 60/60 | 0 | 60 |
+| literal (one literal changed) | 52/60 | 34 | 60/60 | 35 | 25 |
+| mixed (half literal, half deleted) | 15/60 | 9 | 60/60 | 32 | 28 |
+| invalid (`def (` only) | 0/60 | 0 | 60/60 | 0 | 60 |
+
+Reading the two halves honestly. For `empty`, `mutant` and `invalid`, the 60/60
+at b=16 is repair putting the original back: `solved` stays 0 and every slot is
+counted unchanged. `mixed` is the case repair is for: it reverts the deletions,
+keeps the literal edits, and solved goes 9 to 32 (structure 15/60 to 60/60).
+`literal` shows the gate doing its job at b=0: 52/60 structure but only 34
+solved, then repair reverts the 8 edits that changed the AST and keeps the 25
+literal-level ones. With `--verify-steps` at budget 0 the step gate refuses
+every deletion: empty/mutant/invalid end at 60/60 structure, 0 solved; mixed
+54/60 and 31 solved. The generators are deterministic stand-ins, not model
+samples: they measure the gate and repair mechanics, not generation quality.
+
+Invariants checked by the benchmark, all six passing: determinism (two runs
+agree byte for byte), identity never counts as solved, invalid-only is refused,
+mixed repair restores the AST gate, and no fill claims solved without the AST
+gate.
+
+Honest limits. Complex mode is coverage, not a model claim: the 160-byte span
+bound is admitted for discovery but is beyond the measured reach, and the
+shapegen model-fill path was not run in this pass because the base checkout no
+longer ships `textshards`, which `obindex.prefill_v2` imports for its corpus
+loader (`ModuleNotFoundError`, exit 1). The model experiment that was run is
+the `reason_eval` re-measurement above. No GPU fill result is claimed.
+
+Commands and exit codes:
+
+```bash
+python3 codegen/shapegen_test.py          # SHAPEGEN-DONE 34/34, exit 0
+python3 codegen/shapegen_complex_test.py  # SHAPEGEN-COMPLEX-DONE 45/45, exit 0
+python3 codegen/shapegen_bench.py --root /usr/lib/python3.14 \
+    --root /home/eclipse/Documents/GitHub/rebar --root . \
+    --limit 2000 --out /var/tmp/shapegen-bench.json   # BENCH-DONE, exit 0
+REBAR_HOME=/home/eclipse/Documents/GitHub/rebar \
+  /data/ornith-byte/venv/bin/python codegen/reason_eval.py \
+    --ckpt /data/ornith-byte/runs/codegen_shallow.pt \
+    --depths 2,3,4,5 --per_depth 16 --out /var/tmp/reason-shallow-full.json
+```
+
 ## History
 
 The seven original commits (corpus v1 through `mem_tokens`) are

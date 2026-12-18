@@ -112,7 +112,8 @@ measurement, per-mode); `codegen/codegen_gates.py` gates acceptance at the AST
 level; `codegen/codegen_diag.py`, `codegen/codegen_diag2.py`, `research/build_probes3.py`,
 `research/codegen_probes2.py`, `training/codegen_samples_to_jsonl.py` are the probe and
 diagnostic batteries. `codegen/slot_editor.py` is the deterministic-intent slot
-editor.
+editor. `codegen/shapegen_bench.py` is the reproducible before/after table for
+the complex-slot and repair paths, with negative controls and no checkpoint.
 
 ## 6. MCP server
 
@@ -147,3 +148,5 @@ the contract test.
 | `model/rebar_paths_test.py` | the resolver's order and its refusal reasons: `REBAR_HOME` over submodule over sibling, pin mismatch skipped, sibling-ahead and `REBAR_ALLOW_PIN_DRIFT` kept, gitlink read from mode 160000 only |
 | `model/copyfix2_test.py` | the branch-owned retrieval index passes its correctness battery |
 | `codegen/server_test.py` | the MCP contract: handshake, six tools with schemas, one real round trip per tool with a `presentation` slice, and JSON-RPC errors for a bad tool, a missing argument and an unknown method |
+| `codegen/shapegen_test.py` | the recorded baseline: discovery, single-line slots, tickets, the ladder |
+| `codegen/shapegen_complex_test.py` | complex slots (multi-line, nested, signature, class), bounded repair improves only, the step gate refuses deletions, invalid fills are refused rather than counted |

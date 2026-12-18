@@ -16,6 +16,8 @@ find out what it can generate for it, and where it stops.
 | `server_test.py` | The MCP contract test: handshake, six tools with schemas, one round trip per tool, and JSON-RPC errors |
 | `serve` | The executable launcher: resolves its own directory, prefers the checkout's `.venv`, falls back to `python3` |
 | `setup.py` | Setup/smoke check: base checkout and pin, base tools, optional torch and checkpoints; `--smoke` round-trips every MCP tool and discovers shapes |
+| `shapegen_bench.py` | The reproducible before/after measurement for the complex-slot and repair paths, with negative controls; needs no checkpoint |
+| `shapegen_test.py`, `shapegen_complex_test.py` | The recorded-baseline regression suite and the suite for the complex/repair additions |
 
 ## From a harness
 
@@ -37,7 +39,6 @@ checkpoint is answered as `na` with the reason.
 | `definitions.py` | Rich definition extraction: every class and function (methods, nested ones, async) with signature, parameter kinds, annotations and defaults, return, docstring, decorators, bases, captures, recursion, complexity, patterns and line notes, from `ast` + `symtable` only |
 | `explain.py` | The reader-facing layer over it: `analyze_*`, `outline_*`, `review_*`, `explain_definition`, the optional model phrasing hook, and the CLI |
 | `explain_bench.py` | Before/after over the fixture corpus: the base `outline` handler vs this extractor, counts only |
-
 ## The general path
 
 `slot_editor.py` is the recorded baseline: four probes, one app file, a
@@ -64,11 +65,34 @@ guess (`get_items` for `/items`) and is **not** the name a repository chose
 (`list_items`), so the ticket carries the route and the docstring and the name
 rung is measured, never assumed.
 
+### Complex definitions and bounded repair
+
+The baseline above sees one line per slot, directly in the body. Two opt-in
+paths extend it without changing the recorded baseline:
+
+- `--slot-mode complex` also admits multi-line statements, statements nested
+  inside control flow, signature defaults/annotations/return, and class-body
+  statements (`--include-classes`, `--kinds ...,class`). Each slot records its
+  scope, and the span bound (`MAX_SPAN_COMPLEX`, 160 bytes) is still a probe
+  bound tied to the measured reach, not a claim the model can fill it.
+- `--repair-budget N` runs a bounded, AST-checked repair: a move reverts a set
+  of fills to their original text, moves are ordered by the parse error's line
+  and by empty fills, and a move is accepted only when it strictly improves
+  the ladder. `--verify-steps` gates every fill with the AST and refuses a
+  deletion (an empty replacement of a non-empty span), retrying with
+  `--max-attempts` and otherwise reverting. `--step-budget` caps the attempts.
+
+A repair that only puts the original back is reported as `repaired_unchanged`,
+never as a hit; `solved` requires the `structure` rung *and* a changed fill.
+
 Coverage mode needs no checkpoint and no GPU:
 
 ```bash
 python3 codegen/shapegen.py --root /path/to/repo            # what the tree offers
 python3 codegen/shapegen.py --root /path/to/repo --model    # fill the slots
+python3 codegen/shapegen.py --root /path/to/repo --slot-mode complex \
+    --include-classes --kinds route,method,function,class   # complex coverage
+python3 codegen/shapegen_bench.py --root /path/to/repo      # before/after table
 ```
 
 
