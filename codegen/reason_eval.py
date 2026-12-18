@@ -22,6 +22,7 @@ the corpus holds and what is hard, and Python computes the answer, so the oracle
 cannot agree with a wrong model.
 
 Run: python codegen/reason_eval.py --ckpt <path> [--depths 2,3,4,5]
+     python codegen/reason_eval.py --ckpt <path> --depths 4 --samples 6 --select all
      python codegen/reason_eval.py --self-test
 """
 import argparse
@@ -93,9 +94,11 @@ def score(text, task):
     clean = text.split("\x00")[0]
     answers = ANS_RE.findall(clean)
     got = int(answers[0]) if answers else None
+    parsed = STEP_RE.findall(clean)
     steps = [apply_op(int(a), op, int(b)) == int(c)
-             for a, op, b, c in STEP_RE.findall(clean)]
+             for a, op, b, c in parsed]
     printed, ok, want = len(steps), sum(steps), len(task["steps"])
+    last = int(parsed[-1][3]) if parsed else None
     return {
         "answer": got,
         "answer_ok": got is not None and got == task["value"],
@@ -111,7 +114,42 @@ def score(text, task):
         "step_recall": min(1.0, ok / want) if want else 0.0,
         "chain_ok": bool(steps) and all(steps) and got == task["value"],
         "steps_correct_all": printed == want and printed > 0 and all(steps),
+        # The work checks itself even when it is incomplete: every printed
+        # reduction is true and the answer is the last one reached. This is
+        # what a verifier can know without the truth.
+        "consistent": bool(parsed) and all(steps) and got is not None
+                      and got == last,
+        "last_step": last,
     }
+
+
+def select(cands, mode):
+    """Pick one sampled candidate for a task, without seeing the truth.
+
+    first     the greedy sample (what the model does by default)
+    vote      majority answer (self-consistency)
+    verified  prefer a chain that is complete and checked, then one whose
+              printed work is internally consistent, then the most complete
+              chain. The verifier is arithmetic over the printed lines, so
+              it cannot be impressed by volume: a loop has high recall but
+              fails the consistency test.
+    """
+    if not cands:
+        return None
+    if mode == "first" or len(cands) == 1:
+        return cands[0]
+    if mode == "vote":
+        votes = {}
+        for c in cands:
+            if c["answer"] is not None:
+                votes[c["answer"]] = votes.get(c["answer"], 0) + 1
+        if not votes:
+            return cands[0]
+        ans = max(votes.items(), key=lambda kv: kv[1])[0]
+        return next(c for c in cands if c["answer"] == ans)
+    return max(cands, key=lambda c: (
+        int(bool(c["steps_correct_all"])), int(bool(c["consistent"])),
+        c["step_recall"], c["step_precision"], -c["steps_printed"]))
 
 
 def depth_budget(cap, depth):
@@ -127,20 +165,26 @@ def depth_budget(cap, depth):
 
 
 def run_model(ckpt, depths, per_depth, gen_bytes, topk, temperature, seed,
-              samples=1):
+              samples=1, select_mode="first"):
     model, _ck = load_model(ckpt)
     model.eval()
     dev = next(model.parameters()).device
     rng = random.Random(seed)
     rows = []
     t0 = time.time()
+    modes = (("first", "vote", "verified") if select_mode == "all"
+             else (select_mode,))
+    # A selector that sees more than the greedy sample needs every sample:
+    # stopping at the first right answer would hand it a different, easier
+    # candidate set than the one the greedy arm was scored on.
+    collect = samples > 1 and any(m != "first" for m in modes)
     for depth in depths:
         budget = depth_budget(gen_bytes, depth)
         for _ in range(per_depth):
             task = sample_task(rng, depth)
             ids = torch.tensor([BOS] + list(("E %s\n" % task["expr"]).encode()),
                                dtype=torch.long, device=dev)
-            votes, best = {}, None
+            cands = []
             for k in range(samples):
                 gen, hits = decode(model, ids, budget,
                                    topk=0 if k == 0 else topk,
@@ -149,19 +193,20 @@ def run_model(ckpt, depths, per_depth, gen_bytes, topk, temperature, seed,
                 s = score(text, task)
                 s["text"] = text
                 s["copy_hits"] = hits
-                if k == 0:
-                    best = s
-                if s["answer_ok"]:
-                    votes = {s["answer"]: samples}
+                cands.append(s)
+                if not collect and s["answer_ok"]:
                     break
-                if s["answer"] is not None:
-                    votes[s["answer"]] = votes.get(s["answer"], 0) + 1
-            best["vote_answer"] = (max(votes.items(), key=lambda kv: kv[1])[0]
-                                   if votes else None)
-            best["vote_ok"] = best["vote_answer"] == task["value"]
-            best.update({"depth": depth, "expr": task["expr"],
-                         "truth": task["value"]})
-            rows.append(best)
+            picked = {m: select(cands, m) for m in modes}
+            row = dict(picked["first"])
+            row["samples"] = len(cands)
+            row["vote_answer"] = select(cands, "vote")["answer"]
+            row["vote_ok"] = row["vote_answer"] == task["value"]
+            for m in modes:
+                row["%s_ok" % m] = picked[m]["answer_ok"]
+                row["%s_chain" % m] = picked[m]["chain_ok"]
+            row.update({"depth": depth, "expr": task["expr"],
+                        "truth": task["value"]})
+            rows.append(row)
         done = [r for r in rows if r["depth"] == depth]
         print("  depth %d: answer %d/%d  chain %d/%d  prec %.2f  recall %.2f"
               "  format %d/%d"
@@ -169,12 +214,21 @@ def run_model(ckpt, depths, per_depth, gen_bytes, topk, temperature, seed,
                  sum(r["chain_ok"] for r in done), len(done),
                  sum(r["step_precision"] for r in done) / len(done),
                  sum(r["step_recall"] for r in done) / len(done),
-                 sum(r["has_ans"] for r in done), len(done)))
+                 sum(r["has_ans"] for r in done), len(done))
+              + "".join("  %s %d/%d" % (m, sum(r["%s_ok" % m] for r in done),
+                                        len(done))
+                        for m in modes if m != "first"))
         sys.stdout.flush()
     return {
         "ckpt": ckpt,
         "tasks": len(rows),
         "seconds": round(time.time() - t0, 1),
+        "samples": samples,
+        "select": select_mode,
+        "modes": {m: {
+            "answer_ok": sum(r["%s_ok" % m] for r in rows),
+            "chain_ok": sum(r["%s_chain" % m] for r in rows),
+        } for m in modes},
         "answer_ok": sum(r["answer_ok"] for r in rows),
         "chain_ok": sum(r["chain_ok"] for r in rows),
         "vote_ok": sum(r["vote_ok"] for r in rows),
@@ -231,6 +285,12 @@ def main():
     ap.add_argument("--topk", type=int, default=8)
     ap.add_argument("--temperature", type=float, default=0.8)
     ap.add_argument("--samples", type=int, default=1)
+    ap.add_argument("--select",
+                    choices=("first", "vote", "verified", "all"),
+                    default="first",
+                    help="which sampled candidate answers: the greedy first "
+                         "one, the majority vote, the arithmetic verifier, "
+                         "or all three on the same sample set")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="")
     ap.add_argument("--self-test", action="store_true")
@@ -239,7 +299,8 @@ def main():
         self_test()
         return
     res = run_model(a.ckpt, [int(x) for x in a.depths.split(",")], a.per_depth,
-                    a.bytes, a.topk, a.temperature, a.seed, a.samples)
+                    a.bytes, a.topk, a.temperature, a.seed, a.samples,
+                    select_mode=a.select)
     print(json.dumps({k: v for k, v in res.items() if k != "rows"}, indent=2))
     if a.out:
         with open(a.out, "w", encoding="utf-8") as fh:
