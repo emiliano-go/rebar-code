@@ -21,8 +21,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "model"))
 from core import PlainWriter  # noqa: E402
+from training_paths import APP as _APP_ROOT  # noqa: E402
 
-APP = Path("/home/eclipse/Documents/GitHub/ego-backdoor")
+APP = Path(_APP_ROOT)
 VSP = APP / "venv/lib/python3.12/site-packages"
 OUT = Path("/data/ornith-byte/plain")
 TRAIN = OUT / "fa-train"

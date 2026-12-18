@@ -4,7 +4,8 @@ same tile (the 1024B window covers template + new signature + generation).
 Targets stay the reference implementations for CE comparability."""
 import json
 
-MAIN = "/home/eclipse/Documents/GitHub/ego-backdoor/main.py"
+from research_paths import MAIN
+
 lines = open(MAIN, encoding="utf-8").read().split("\n")
 
 

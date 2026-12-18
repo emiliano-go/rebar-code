@@ -10,8 +10,10 @@ anchors both the 128B attention window and the retrieval pre-context.
 import json
 from pathlib import Path
 
+from research_paths import APP as _APP_ROOT
+
 OUT = Path("/data/ornith-byte/plain")
-APP = Path("/home/eclipse/Documents/GitHub/ego-backdoor")
+APP = Path(_APP_ROOT)
 main_py = (APP / "main.py").read_text()
 
 # a real endpoint from the app, used verbatim as the "code above the cursor"

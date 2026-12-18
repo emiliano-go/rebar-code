@@ -18,8 +18,10 @@ import re
 import sys
 from pathlib import Path
 
-APP = Path("/home/eclipse/Documents/GitHub/ego-backdoor")
-VSP = APP / "venv/lib/python3.12/site-packages"
+from codegen_paths import APP as _APP_ROOT, VENV_SITE
+
+APP = Path(_APP_ROOT)
+VSP = Path(VENV_SITE)
 
 _ident = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

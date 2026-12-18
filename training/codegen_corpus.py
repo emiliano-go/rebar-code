@@ -24,8 +24,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "model"))
 from core import PlainWriter  # noqa: E402
+from training_paths import HARNESS  # noqa: E402
 
-SRC = Path("/home/eclipse/Documents/GitHub/harness")
+SRC = Path(HARNESS)
 OUT = Path("/data/ornith-byte/plain")
 TRAIN = OUT / "harness-train"
 VAL = OUT / "harness-val"

@@ -61,7 +61,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "model"))
 
-DEFAULT_APP = "/home/eclipse/Documents/GitHub/ego-backdoor"
+from codegen_paths import APP as DEFAULT_APP
 MAX_SPAN = 96
 # The complex path is a probe bound, not a model claim: the measured reach is
 # ~128-192 bytes of conditioning, so a span longer than this is reported as

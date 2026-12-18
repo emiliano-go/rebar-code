@@ -36,7 +36,9 @@ from core import load_gate, load_model  # noqa: E402
 from obindex import ByteIndexV2, key_hashes, prefill_v2  # noqa: E402
 
 dev = "cuda"
-APP = "/home/eclipse/Documents/GitHub/ego-backdoor/main.py"
+from codegen_paths import APP as APP_ROOT, VENV_SITE
+
+APP = os.path.join(APP_ROOT, "main.py")
 FA_FULL = "/data/ornith-byte/plain/fa-full"
 GATE_CKPT = "/data/ornith-byte/rebar8_copygate.pt"
 
@@ -146,7 +148,7 @@ PROBES = {
 def corpus_vocab():
     import os
     words = set()
-    for root, dirs, files in os.walk("/home/eclipse/Documents/GitHub/ego-backdoor"):
+    for root, dirs, files in os.walk(APP_ROOT):
         dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules")]
         for f in files:
             if f.endswith(".py"):
@@ -155,8 +157,7 @@ def corpus_vocab():
                 except OSError:
                     continue
                 words |= set(re.findall(r"[a-zA-Z_][a-zA-Z0-9_]*", txt))
-    venv = ("/home/eclipse/Documents/GitHub/ego-backdoor/venv/lib/"
-            "python3.12/site-packages")
+    venv = VENV_SITE
     if os.path.isdir(venv):
         for root, dirs, files in os.walk(venv):
             dirs[:] = [d for d in dirs if d not in ("__pycache__", "tests")]
