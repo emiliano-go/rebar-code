@@ -40,8 +40,10 @@ HEAD disagrees with `model/BASE_PIN`; `REBAR_SOURCE` names the one in use and
 keeps it ahead); `REBAR_ALLOW_PIN_DRIFT=1` keeps any other checkout for a
 deliberate A/B run and still records the drift. `textshards` is imported
 optionally for the same reason both layouts are handled: the base dropped
-that module in the 08/12 restructure, and only the training corpus builders
-need a shard loader, so the model, decoder and eval paths stay importable.
+that module in the 08/12 restructure. The model, decoder and eval paths stay
+importable without it, and `model/plainshards.py` reads the plain shards the
+retrieval index is stored as, so prefill keeps working too; only the training
+corpus builders need the original writer.
 
 **Moving the pin.** Put the parent commit in `model/BASE_PIN`, update
 `vendor/rebar` to that commit, and commit the gitlink and `BASE_PIN`
@@ -104,6 +106,9 @@ each retrieval mode. They keep their hand-rolled loops on purpose.
 - `model/obindex.py` is the branch-owned retrieval index (`ByteIndexV2`:
   hash-keyed anchors, multi-candidate, context-scored), independent of
   the base's `ByteIndex`.
+- `model/plainshards.py` is the reader half of the plain-symbols-v1 shard
+  format, used by `obindex.prefill_v2` when the base does not ship
+  `textshards`.
 
 ## 5. Measurement
 
@@ -120,7 +125,10 @@ editor.
 (newline-delimited JSON-RPC 2.0, one object per line, nothing else on
 stdout). `codegen/serve` is the executable launcher the harness spawns: it
 resolves its own directory, prefers a `.venv` inside the checkout, and falls
-back to `python3`.
+back to `python3`. It puts the chosen interpreter's `bin/` on PATH, and the
+server itself names its interpreter for pyflakes (`REBAR_VERIFY_PYTHON`) and
+prepends its own `bin/` to PATH, so a tool installed in the venv is not
+reported missing just because the venv was never activated.
 
 | Tool | Backed by |
 |---|---|

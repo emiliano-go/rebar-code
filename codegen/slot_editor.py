@@ -20,6 +20,7 @@ Run: venv python slot_editor.py --out /data/ornith-byte/runs/slots.txt
 """
 import argparse
 import ast
+import contextlib
 import json
 import os
 import re
@@ -51,8 +52,14 @@ def gen_span(model, gate, emb, idx, prompt, stop=b"\n", maxlen=48, gforce=None):
     (which is emitted) or maxlen. V2 retrieval each step, gate-mixed."""
     seq = torch.tensor(list(prompt[-976:]), dtype=torch.long, device=dev)[None]
     out = []
+    # dev is an argument (the MCP tool defaults to cpu), so only ask for
+    # cuda autocast when the run is actually on cuda; on cpu the request
+    # merely warns and disables itself.
+    amp = (torch.autocast("cuda", dtype=torch.bfloat16)
+           if torch.cuda.is_available() and str(dev).startswith("cuda")
+           else contextlib.nullcontext())
     for _ in range(maxlen):
-        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.no_grad(), amp:
             lg, _ = model(seq, ids_cpu=seq.cpu(), persistent_index=None)
         lp = F.log_softmax(lg[0, -1].float(), dim=-1)
         key = key_hashes(seq, idx.k)[0, -1]

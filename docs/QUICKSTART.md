@@ -6,7 +6,7 @@ From a clone to a scored generation, on one machine with a GPU.
 
 | | |
 |---|---|
-| Python | 3.10 or newer, in a virtual environment with torch |
+| Python | 3.10 or newer, in a virtual environment with torch (CPU torch runs the suites; a GPU only speeds up the model fills) |
 | GPU | recommended: RTX 3070 class. Eval runs on CPU but slowly |
 | Disk | several GB: the venv-inclusive corpus and the checkpoints dominate |
 | Checkpoints | `/data/ornith-byte/rebar8_v7.pt`, `rebar8_v6_clean.pt`, `rebar8_copygate2.pt` |
@@ -21,6 +21,18 @@ the seam at another checkout, and `REBAR_ALLOW_PIN_DRIFT=1` is only for a
 deliberate run against a different commit. An interpreter without torch
 silently degrades to rules only, which reads as a quality regression rather
 than a missing dependency, so use the venv.
+
+A runnable interpreter is one venv with torch, numpy and, for the linters,
+pyflakes and ruff. Nothing here modifies the system interpreter:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install torch numpy pyflakes ruff
+```
+
+`codegen/setup.py` reports which of those this interpreter can see. It finds
+tools installed in the venv even when the venv is not activated, and
+`codegen/serve` puts the venv's `bin/` on PATH for the MCP server.
 
 ## One command
 
@@ -90,10 +102,13 @@ bash codegen/serve
 ```
 
 `codegen/serve` prefers `.venv/bin/python` when the checkout has one and
-falls back to `python3`. For example, a client can ask `code_review` for a
-file and get grounded findings with line numbers, or ask `code_explain` for
-one symbol and get its parsed signature, statements and call sites. A
-component that is not installed is answered as `na` with the reason.
+falls back to `python3`. It also puts that interpreter's `bin/` on PATH, so
+ruff, pyflakes and pytest installed in the venv are found by the server
+instead of being reported missing. For example, a client can ask
+`code_review` for a file and get grounded findings with line numbers, or ask
+`code_explain` for one symbol and get its parsed signature, statements and
+call sites. A component that is not installed is answered as `na` with the
+reason.
 
 ## When something goes wrong
 
@@ -101,7 +116,8 @@ component that is not installed is answered as `na` with the reason.
 |---|---|
 | `ModuleNotFoundError: core` | the submodule is not checked out. `git submodule update --init`, or point `REBAR_HOME` at a base checkout |
 | `Model import failed, continuing` | the same, inside a script that tolerates it; the run will be wrong rather than failed |
-| `textshards` not found | the base dropped that module on 08/12. The seam imports it optionally, and only the corpus builders need it |
+| `textshards` not found | the base dropped that module on 08/12. The index reader falls back to `model/plainshards.py`, so retrieval prefill still works; only the corpus writers need the original |
+| `byte_agent` not found | `core.py` searches `eclipse/src` next to the base and the repository; set `BYTE_AGENT_SRC` to the directory that holds `byte_agent` |
 | Checkpoint not found | the path is outside the repo by design: `/data/ornith-byte/` |
 | `sync_test` fails after a base update | the pin moved. Re-run `git submodule update --remote vendor/rebar`, then commit the gitlink |
 | `base pin` reports a HEAD that is not `BASE_PIN` | the submodule is at another commit. `git submodule update --init`, or set `REBAR_ALLOW_PIN_DRIFT=1` for a deliberate A/B run |

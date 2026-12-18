@@ -10,10 +10,11 @@ onto the base, the graphed decoder, and the open-book index.
 | `core.py` | The single seam onto the base repo: imports the checkout `rebar_paths` resolved, puts both base layouts on `sys.path` and both `byte_agent` locations, then re-exports the model, the copy machinery and the `textshards` loaders |
 | `rebarloop_fast.py` | The graphed static-shape decoder, copied from the base. The body from `dev = "cuda"` onward is byte-identical to the base file; `sync_test.py` enforces that |
 | `obindex.py` | `ByteIndexV2`: hash-keyed context anchors with multi-candidate, context-scored retrieval, so a repeated span whose source sits in the same tile still hits |
+| `plainshards.py` | Minimal reader for the plain-symbols-v1 shards the retrieval index is stored as: manifest plus memmap windowing. `obindex.prefill_v2` uses it when the base no longer ships `textshards` |
 | `core_test.py` | Seam smoke test: v7 loads base plus trained gate from one checkpoint, v6 leaves the gate at identity, sub-chunk timing hits the within-tile repeat the tile-timing wrapper cannot |
 | `sync_test.py` | Drift guard: the decoder copy still matches the base body, every seam export resolves, and the checkout, gitlink and `BASE_PIN` name one commit |
 | `rebar_paths_test.py` | Seam test on throwaway git repos: `REBAR_HOME` over submodule over sibling, a drifted or incomplete checkout skipped for the reason it reports, sibling-ahead and `REBAR_ALLOW_PIN_DRIFT` kept, gitlink read from mode 160000 only |
-| `copyfix2_test.py` | Copy-machinery battery on synthetic CPU data: stream hits, within-tile repeats, gate decisions |
+| `copyfix2_test.py` | Copy-machinery battery on synthetic CPU data: stream hits, within-tile repeats, gate decisions, short-context retrieval |
 
 The pin is checked once at import. A candidate with no checkout, an
 uninitialised submodule, a missing core module or a HEAD that disagrees with
