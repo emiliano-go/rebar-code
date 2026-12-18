@@ -1,7 +1,10 @@
 """Single seam onto the REBAR core the codegen branch builds on.
 
-The core lives in ``../rebar`` (the standard branch) and is imported here,
-so a core change lands in one place instead of in every script:
+The core lives in the pinned ``vendor/rebar`` submodule (or a sibling
+``../rebar`` checkout, or ``REBAR_HOME``) and is imported here, so a core
+change lands in one place instead of in every script. ``model/BASE_PIN`` is
+the commit this branch is measured against; ``REBAR_SOURCE``, ``REBAR_SKIPPED``
+and ``REBAR_PIN`` report which checkout was used and which were refused:
 
   * ``Rebar7`` (``v7.py``), the base byte model with the copy gate folded
     in as an ``nn.Module``. ONE checkpoint (``rebar8_v7.pt``) carries base
@@ -15,7 +18,7 @@ so a core change lands in one place instead of in every script:
     builders. The gate module and the mixing math are byte-identical to
     the old ``copyfix.py``; the difference is retrieval timing
     (within-tile repeats at distance >= 16 bytes now hit). Hit-dependent
-    numbers measured on the old tile-timing wrapper therefore SHIFT, 
+    numbers measured on the old tile-timing wrapper therefore SHIFT,
     re-measure, do not inherit.
   * ``Rebar6``, the gate-less base, re-exported for the architecture
     batteries (``widen_test``, ``mem_tokens``) that must not carry copy
@@ -35,47 +38,28 @@ base, attach a trained gate with ``load_gate()``.
 import os
 import sys
 
+import rebar_paths
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root
-
-
-def _usable(root):
-    """A base checkout this seam can import from.
-
-    The base moved its modules into ``model/`` on 08/12/26, so a checkout that
-    only has the flat layout predates it and cannot serve ``copyfix2``/``v7``.
-    """
-    return (os.path.isfile(os.path.join(root, "model", "copyfix2.py"))
-            or os.path.isfile(os.path.join(root, "copyfix2.py")))
-
 
 # The core is the base repo, not a copy of it. ``vendor/rebar`` is the
 # submodule this branch pins, so a fresh clone builds the same core the branch
 # was measured against; ``../rebar`` is the sibling checkout a developer
 # working on both at once keeps. ``REBAR_HOME`` overrides both.
 #
-# A candidate is skipped with its reason recorded rather than used blindly: a
-# pin left behind an older base commit would otherwise shadow a working
-# checkout and fail with a bare ImportError. ``REBAR_SOURCE`` says which
-# checkout won, so a measurement can state what it was measured against.
-_CANDIDATES = [
-    ("REBAR_HOME", os.environ.get("REBAR_HOME")),
-    ("submodule", os.path.join(ROOT, "vendor", "rebar")),
-    ("sibling", os.path.join(ROOT, os.pardir, "rebar")),
-]
-REBAR = None
-REBAR_SOURCE = None
-REBAR_SKIPPED = []
-for _label, _path in _CANDIDATES:
-    if not _path or not os.path.isdir(_path):
-        REBAR_SKIPPED.append("%s (%s): no such checkout" % (_label, _path))
-        continue
-    if not _usable(_path):
-        REBAR_SKIPPED.append(
-            "%s (%s): predates the base's model/ layout, so it has no "
-            "copyfix2" % (_label, _path))
-        continue
-    REBAR, REBAR_SOURCE = os.path.abspath(_path), _label
-    break
+# The resolution itself lives in ``rebar_paths`` so the setup check can ask the
+# same questions on an interpreter without torch. A candidate is skipped with
+# its reason recorded rather than used blindly: a pin left behind an older
+# base commit would otherwise shadow a working checkout and fail with a bare
+# ImportError. ``REBAR_SOURCE`` says which checkout won and ``REBAR_PIN`` what
+# its HEAD is against ``model/BASE_PIN``, so a measurement can state what it was
+# measured against.
+_RESOLVED = rebar_paths.resolved()
+REBAR = _RESOLVED["path"]
+REBAR_SOURCE = _RESOLVED["source"]
+REBAR_SKIPPED = _RESOLVED["skipped"]
+REBAR_PIN = _RESOLVED["pin"]
+REBAR_GITLINK = _RESOLVED["gitlink"]
 if REBAR is None:
     raise ImportError(
         "no usable base checkout. Tried %s. Run `git submodule update "
@@ -117,6 +101,9 @@ from v7 import Rebar7  # noqa: E402
 try:
     from textshards import PlainDataset, PlainWriter  # noqa: E402
 except ImportError as _textshards_error:
+    # The except name is deleted when the block ends, so the stand-in keeps
+    # the reason as a string rather than a reference to the exception.
+    _textshards_reason = str(_textshards_error)
 
     class _MissingTextshards:
         """Stand-in so the branch imports without a module the base dropped.
@@ -132,20 +119,18 @@ except ImportError as _textshards_error:
                 "textshards.PlainDataset/PlainWriter is not in the base "
                 "checkout at %s (%s). The corpus builders need it; the model, "
                 "decoder and eval paths do not."
-                % (REBAR, _textshards_error))
+                % (REBAR, _textshards_reason))
 
     PlainDataset = PlainWriter = _MissingTextshards
-from v6 import Rebar6  # noqa: E402
-from v7 import Rebar7  # noqa: E402
 from rebarloop import RebarLoop  # noqa: E402
 from v5 import Rebar5  # noqa: E402
 from byte_agent.shards import TargetDataset  # noqa: E402
 
-DATA_ROOT = "/data/ornith-byte"
-GATE_CKPT = os.path.join(DATA_ROOT, "rebar8_copygate2.pt")   # streaming timing
-GATE_CKPT_V1 = os.path.join(DATA_ROOT, "rebar8_copygate.pt")  # tile timing
-V7_CKPT = os.path.join(DATA_ROOT, "rebar8_v7.pt")
-V6_CKPT = os.path.join(DATA_ROOT, "rebar8_v6_clean.pt")
+DATA_ROOT = rebar_paths.data_root()
+GATE_CKPT = rebar_paths.ckpt("rebar8_copygate2.pt")   # streaming timing
+GATE_CKPT_V1 = rebar_paths.ckpt("rebar8_copygate.pt")  # tile timing
+V7_CKPT = rebar_paths.ckpt("rebar8_v7.pt")
+V6_CKPT = rebar_paths.ckpt("rebar8_v6_clean.pt")
 
 __all__ = [
     "ByteIndex", "CopyGate", "DATA_ROOT", "GATE_CKPT", "GATE_CKPT_V1",

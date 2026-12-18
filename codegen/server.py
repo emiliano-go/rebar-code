@@ -1,0 +1,743 @@
+"""The code model as an MCP server, over stdio.
+
+A harness acts on tools, so this process gives a session the code branch's
+verbs instead of asking a person to remember CLI flags:
+
+    code_status     what is installed, which base checkout, and is it the pin
+    code_review     lint or security review of a file or a whole tree
+    code_outline    a module's structure as the parser sees it
+    code_explain    one file, and one symbol in it, as parsed facts
+    code_scaffold   stamp a template tree with one shared rename map (CEGIS)
+    code_generate   discover shapes, derive slots, fill them with the model
+
+Every tool is backed by real code: ``model/rebar_paths.py`` resolves the base
+checkout, the base's own ``tool_system/rebar_code.py`` does review, outline
+and scaffold, ``codegen/shapegen.py`` does shape discovery and grading, and
+``codegen/codeinspect.py`` is the AST inspection behind explain. Nothing here
+writes a sentence about a concept it did not parse.
+
+A reply is a short Markdown summary, because the reader is a model talking to
+a person: the text states what happened and what was missing, and the same
+fields travel in ``structuredContent`` for a client that wants them as data.
+A component that is absent (a linter, torch, a checkpoint, the base tool
+sources) is answered as ``na`` with the reason, never as a guess.
+
+Transport is newline-delimited JSON-RPC on stdin and stdout, the stdio
+transport MCP clients speak. One JSON object per line and nothing else on
+stdout: a stray print corrupts the stream, so human text goes to stderr.
+"""
+
+import json
+import os
+import shutil
+import sys
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, "model"))
+
+import codeinspect  # noqa: E402
+import rebar_paths  # noqa: E402
+
+SERVER_INFO = {"name": "rebar-code", "version": "0.1.0"}
+PROTOCOL_VERSION = "2025-06-18"
+
+
+def log(message):
+    """Human text, on stderr, so the JSON-RPC stream stays clean."""
+    sys.stderr.write("rebar-code: %s\n" % message)
+    sys.stderr.flush()
+
+
+#: The result shape each tool promises, per tool rather than "an object".
+#:
+#: ``required`` is what a reply always has, so a client can rely on the key
+#: rather than testing for it. ``presentation`` is required everywhere because
+#: it is the one promise worth making strictly: every reply carries the slice a
+#: call row draws. ``additionalProperties`` stays open: tightening it would
+#: turn a new field into a broken tool.
+OUTPUT_SCHEMAS = {
+    "code_status": {
+        "type": "object",
+        "required": ["status", "ready", "source", "pin", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "ready": {"type": "boolean"},
+            "source": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+            "base": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+            "base_pin": {"type": "string"},
+            "gitlink": {"type": "string"},
+            "checkout_head": {"type": "string"},
+            "pin": {"type": "object"},
+            "skipped": {"type": "array", "items": {"type": "string"}},
+            "checkpoints": {"type": "object"},
+            "tools": {"type": "object"},
+            "torch": {"type": "string"},
+            "lint": {"type": "object"},
+            "presentation": {"type": "object"},
+        },
+    },
+    "code_review": {
+        "type": "object",
+        "required": ["status", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "tool": {"type": "string"},
+            "action": {"type": "string"},
+            "file": {"type": "string"},
+            "lines": {"type": "number"},
+            "ext": {"type": "string"},
+            "mode": {"type": "string"},
+            "findings": {"type": "array", "items": {"type": "object"}},
+            "total_findings": {"type": "number"},
+            "counts": {"type": "object"},
+            "engines_na": {"type": "array", "items": {"type": "string"}},
+            "clean": {"type": "boolean"},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "presentation": {"type": "object"},
+        },
+    },
+    "code_outline": {
+        "type": "object",
+        "required": ["status", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "tool": {"type": "string"},
+            "action": {"type": "string"},
+            "file": {"type": "string"},
+            "lines": {"type": "number"},
+            "docstring": {"type": "string"},
+            "imports": {"type": "array", "items": {"type": "string"}},
+            "classes": {"type": "array", "items": {"type": "object"}},
+            "functions": {"type": "array", "items": {"type": "object"}},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "presentation": {"type": "object"},
+        },
+    },
+    "code_explain": {
+        "type": "object",
+        "required": ["status", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "file": {"type": "string"},
+            "lines": {"type": "number"},
+            "bytes": {"type": "number"},
+            "docstring": {"type": "string"},
+            "imports": {"type": "array", "items": {"type": "string"}},
+            "classes": {"type": "array", "items": {"type": "object"}},
+            "functions": {"type": "array", "items": {"type": "object"}},
+            "symbol": {"type": "object"},
+            "scope": {"type": "string"},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "presentation": {"type": "object"},
+        },
+    },
+    "code_scaffold": {
+        "type": "object",
+        "required": ["status", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "tool": {"type": "string"},
+            "action": {"type": "string"},
+            "new_name": {"type": "string"},
+            "source": {"type": "string"},
+            "renames": {"type": "object"},
+            "files": {"type": "array", "items": {"type": "object"}},
+            "output": {"type": "object"},
+            "skipped": {"type": "array", "items": {"type": "string"}},
+            "total_lines": {"type": "number"},
+            "tokens_renamed": {"type": "number"},
+            "validated_ok": {"type": "number"},
+            "validated_bad": {"type": "number"},
+            "warnings": {"type": "array", "items": {"type": "string"}},
+            "gate": {"type": "object"},
+            "cegis": {"type": "object"},
+            "presentation": {"type": "object"},
+        },
+    },
+    "code_generate": {
+        "type": "object",
+        "required": ["status", "model", "shapes", "stats", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "root": {"type": "string"},
+            "target": {"type": "string"},
+            "skipped_files": {"type": "number"},
+            "shapes": {"type": "array", "items": {"type": "object"}},
+            "stats": {"type": "object"},
+            "model": {"type": "object"},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "presentation": {"type": "object"},
+        },
+    },
+}
+
+
+def tool_specs():
+    """The tool list, with schemas a client renders as arguments.
+
+    Every tool advertises a structured output schema, because every reply
+    carries one: the argument the text renders, as data.
+    """
+    specs = [
+        {
+            "name": "code_status",
+            "description": (
+                "Report which base checkout the seam resolved and from where "
+                "(REBAR_HOME, the vendor/rebar submodule, or a sibling), "
+                "whether its HEAD matches model/BASE_PIN and the gitlink, "
+                "which checkpoints and lint engines exist, and which base "
+                "tool sources can be imported."),
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "code_review",
+            "description": (
+                "Review code with the base's deterministic engines: ruff and "
+                "pyflakes when installed, node --check for JavaScript, and "
+                "pure-AST structural checks (long functions, deep nesting, "
+                "duplicate shapes, mutable defaults). Pass a file for a "
+                "grounded finding list with line numbers, or a directory for "
+                "a whole-tree lint. mode=security selects the bandit rules. "
+                "No comment is generated; the engine's message is the whole "
+                "message."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "File or directory, relative to the "
+                                       "repository or absolute."},
+                    "mode": {
+                        "type": "string", "enum": ["lint", "security"],
+                        "default": "lint",
+                        "description": "lint (default) or the security rules."},
+                },
+                "required": ["target"],
+            },
+        },
+        {
+            "name": "code_outline",
+            "description": (
+                "Map one Python module as the parser sees it: docstring, "
+                "imports, classes with their methods, functions with argument "
+                "counts and line spans. Every line of the outline comes from "
+                "the AST, nothing is summarized in prose."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "The Python file to map."},
+                },
+                "required": ["target"],
+            },
+        },
+        {
+            "name": "code_explain",
+            "description": (
+                "Explain a file, and optionally one symbol in it, from parsed "
+                "facts: module docstring and imports, class and function "
+                "tables, and for a symbol its signature, decorators, "
+                "docstring, statements, calls, the callees defined in the "
+                "repository, and every call site that reaches it. scope "
+                "bounds that call-site scan (default: the file's directory)."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "The file to explain."},
+                    "symbol": {
+                        "type": "string", "default": "",
+                        "description": "Optional name, or Class.method, to "
+                                       "explain in detail."},
+                    "scope": {
+                        "type": "string", "default": "",
+                        "description": "Directory the caller scan is bounded "
+                                       "to; default the target's directory."},
+                },
+                "required": ["target"],
+            },
+        },
+        {
+            "name": "code_scaffold",
+            "description": (
+                "Stamp a template tree into a new app with one shared rename "
+                "map, using the base's CEGIS loop: when the tree gate fails "
+                "and names a renamed token, that segment is dropped and the "
+                "scaffold re-verified, with every drop recorded. The "
+                "instruction is the base grammar, for example "
+                "'scaffold app from templates/react renaming Foo to Bar'. "
+                "template_root is where those tree names resolve."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instruction": {
+                        "type": "string",
+                        "description": "The scaffold command, in the base's "
+                                       "own grammar."},
+                    "template_root": {
+                        "type": "string", "default": "",
+                        "description": "Directory the template tree names "
+                                       "resolve under; default the "
+                                       "repository."},
+                },
+                "required": ["instruction"],
+            },
+        },
+        {
+            "name": "code_generate",
+            "description": (
+                "Discover shapes in a Python tree, derive each one's slots "
+                "from its own statements, synthesize its ticket, and - when "
+                "use_model is true and torch, a checkpoint and the retrieval "
+                "index are present - fill the slots through the branch's "
+                "measured generation path and grade the result on the parse / "
+                "structure / literal / exact ladder. Without a model the "
+                "reply is the plan, with the missing component named."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string", "default": "",
+                        "description": "File or directory to discover in; "
+                                       "default the repository."},
+                    "limit": {"type": "number", "default": 3},
+                    "use_model": {
+                        "type": "boolean", "default": False,
+                        "description": "Fill the slots with the byte model "
+                                       "instead of only planning them."},
+                    "ckpt": {"type": "string", "default": ""},
+                    "gate_ckpt": {"type": "string", "default": ""},
+                    "index": {"type": "string", "default": ""},
+                    "dev": {"type": "string", "default": "cpu"},
+                },
+            },
+        },
+    ]
+    for spec in specs:
+        spec["outputSchema"] = OUTPUT_SCHEMAS[spec["name"]]
+    return specs
+
+
+# --- handlers ---------------------------------------------------------------
+
+def do_status(_args):
+    """The seam's own report, plus what this process can see."""
+    report = rebar_paths.report()
+    report["status"] = "done"
+    report["python"] = sys.version.split()[0]
+    report["executable"] = sys.executable
+    try:
+        import torch
+        report["torch"] = getattr(torch, "__version__", "present")
+    except Exception:
+        report["torch"] = ""
+    report["lint"] = {name: bool(shutil.which(name))
+                      for name in ("ruff", "pyflakes", "pytest")}
+    report["server"] = SERVER_INFO
+    return report
+
+
+def do_review(args):
+    return codeinspect.review(ROOT, args["target"], args.get("mode", "lint"))
+
+
+def do_outline(args):
+    return codeinspect.outline(ROOT, args["target"])
+
+
+def do_explain(args):
+    return codeinspect.explain(ROOT, args["target"], args.get("symbol", ""),
+                               args.get("scope", ""))
+
+
+def do_scaffold(args):
+    return codeinspect.scaffold(ROOT, args["instruction"],
+                                args.get("template_root", ""))
+
+
+def do_generate(args):
+    return codeinspect.generate(
+        ROOT, args.get("target", ""), limit=int(args.get("limit", 3)),
+        use_model=bool(args.get("use_model", False)),
+        ckpt=args.get("ckpt", ""), gate_ckpt=args.get("gate_ckpt", ""),
+        index=args.get("index", ""), dev=args.get("dev", "cpu"))
+
+
+# --- replies ----------------------------------------------------------------
+#
+# The text block is what a session shows and what a model reasons about, so it
+# is a summary: the outcome, the file or shape it came from, and what was
+# missing when it could not run. The fields stay in structuredContent.
+
+def fence(lang, body):
+    """A fenced block, with the empty case made explicit."""
+    return "```%s\n%s\n```" % (lang, (body or "").rstrip() or "(empty)")
+
+
+def _gate_bad(gate):
+    """Whether the base's tree gate reports a failure."""
+    if not isinstance(gate, dict):
+        return False
+    if gate.get("error"):
+        return True
+    return (gate.get("import_smoke") is False
+            or gate.get("entry") is False
+            or (gate.get("undefined_bad") or 0) > 0)
+
+
+def _na_text(payload, what):
+    return "Not %s: %s (%s)." % (what, payload.get("detail") or "no detail",
+                                 payload.get("reason") or "unspecified")
+
+
+def text_status(payload):
+    pin = payload.get("pin") or {}
+    checkpoints = [name for name, there in
+                   (payload.get("checkpoints") or {}).items() if there]
+    tools = payload.get("tools") or {}
+    lines = [
+        "- Base: `%s` (%s)" % (payload.get("base") or "missing",
+                               payload.get("source") or "none"),
+        "- Pin: `%s`, %s" % (payload.get("base_pin") or "(none)",
+                             "matches HEAD" if pin.get("ok")
+                             else (pin.get("reason") or "not checked")),
+        "- Gitlink: `%s`" % (payload.get("gitlink") or "(none)"),
+        "- Checkpoints: %s" % (", ".join(checkpoints) or "none"),
+        "- Torch: %s" % (payload.get("torch") or "missing"),
+        "- Lint engines: %s" % ", ".join(
+            "%s=%s" % (name, "yes" if there else "no")
+            for name, there in (payload.get("lint") or {}).items()),
+        "- Base tools: %s" % ", ".join(
+            "%s=%s" % (name, "yes" if path else "no")
+            for name, path in tools.items()),
+    ]
+    if payload.get("skipped"):
+        lines += ["", "Skipped checkouts:"] + [
+            "- %s" % reason for reason in payload["skipped"]]
+    return "\n".join(lines)
+
+
+def text_review(payload):
+    if payload.get("status") != "done":
+        return _na_text(payload, "reviewed")
+    findings = payload.get("findings") or []
+    head = ("`%s`: %s lines, %s mode, %s finding%s%s."
+            % (payload.get("file"), payload.get("lines"),
+               payload.get("mode"), payload.get("total_findings", len(findings)),
+               "" if payload.get("total_findings") == 1 else "s",
+               ", clean" if payload.get("clean") else ""))
+    lines = [head]
+    if findings:
+        lines += ["", "| line | engine | code | message |",
+                  "| --- | --- | --- | --- |"]
+        for finding in findings[:12]:
+            lines.append("| %s | %s | %s | %s |" % (
+                finding.get("line") or "",
+                finding.get("engine") or "",
+                finding.get("code") or "",
+                (finding.get("message") or "").replace("|", "\\|")[:120]))
+        if len(findings) > 12:
+            lines.append("| | | | ... %d more |" % (len(findings) - 12))
+    engines_na = payload.get("engines_na") or []
+    if engines_na:
+        lines += ["", "Not available on this machine: %s."
+                  % ", ".join("`%s`" % name for name in engines_na)]
+    return "\n".join(lines)
+
+
+def text_outline(payload):
+    if payload.get("status") != "done":
+        return _na_text(payload, "outlined")
+    lines = ["`%s`: %s lines." % (payload.get("file"), payload.get("lines"))]
+    if payload.get("docstring"):
+        lines += ["", "> %s" % payload["docstring"]]
+    if payload.get("imports"):
+        lines += ["", "Imports: %s" % ", ".join(
+            "`%s`" % name for name in payload["imports"])]
+    if payload.get("classes"):
+        lines += ["", "| class | line | methods |", "| --- | --- | --- |"]
+        for row in payload["classes"]:
+            lines.append("| `%s` | %s | %s |" % (
+                row.get("name"), row.get("line"),
+                ", ".join("`%s`" % name for name in row.get("methods") or [])
+                or "-"))
+    if payload.get("functions"):
+        lines += ["", "| function | line | span | args |",
+                  "| --- | --- | --- | --- |"]
+        for row in payload["functions"]:
+            lines.append("| `%s` | %s | %s | %s |" % (
+                row.get("name"), row.get("line"), row.get("span"),
+                row.get("args")))
+    if not (payload.get("classes") or payload.get("functions")):
+        lines += ["", "No top-level classes or functions."]
+    return "\n".join(lines)
+
+
+def text_explain(payload):
+    if payload.get("status") != "done":
+        return _na_text(payload, "explained")
+    lines = ["`%s`: %s lines, %s bytes."
+             % (payload.get("file"), payload.get("lines"),
+                payload.get("bytes"))]
+    if payload.get("docstring"):
+        lines += ["", "> %s" % payload["docstring"].strip().splitlines()[0]]
+    if payload.get("imports"):
+        lines += ["", "Imports: %s" % ", ".join(
+            "`%s`" % name for name in payload["imports"])]
+    if payload.get("classes"):
+        lines += ["", "Classes:"]
+        for row in payload["classes"]:
+            lines.append("- `%s` at line %s, %s lines, %d methods"
+                         % (row.get("name"), row.get("line"),
+                            row.get("span"), len(row.get("methods") or [])))
+    if payload.get("functions"):
+        lines += ["", "Functions:"]
+        for row in payload["functions"]:
+            lines.append("- `%s` at line %s, %s lines%s"
+                         % (row.get("signature"), row.get("line"),
+                            row.get("span"),
+                            (", " + row["docstring"]) if row.get("docstring")
+                            else ""))
+    symbol = payload.get("symbol")
+    if symbol:
+        lines += ["", "`%s` (%s), line %s, %s lines: %s"
+                  % (symbol.get("name"), symbol.get("kind"),
+                     symbol.get("line"), symbol.get("span"),
+                     symbol.get("signature"))]
+        if symbol.get("decorators"):
+            lines.append("Decorators: %s" % ", ".join(
+                "`@%s`" % name for name in symbol["decorators"]))
+        if symbol.get("docstring"):
+            lines += ["", fence("text", symbol["docstring"])]
+        if symbol.get("statements"):
+            lines += ["", "| line | kind | statement |",
+                      "| --- | --- | --- |"]
+            for row in symbol["statements"][:15]:
+                lines.append("| %s | %s | `%s` |" % (
+                    row.get("line"), row.get("kind"),
+                    (row.get("text") or "").replace("|", "\\|")))
+        if symbol.get("callers"):
+            lines += ["", "Called from:"]
+            for row in symbol["callers"][:10]:
+                lines.append("- `%s:%s` in `%s`" % (
+                    row.get("file"), row.get("line"), row.get("in") or "(module)"))
+        else:
+            lines += ["", "No call site found under `%s`."
+                      % payload.get("scope")]
+        if symbol.get("callees_defined_in_repo"):
+            lines += ["", "Calls into definitions here: %s" % ", ".join(
+                "`%s` (%s:%s)" % (row.get("name"), row.get("file"),
+                                  row.get("line"))
+                for row in symbol["callees_defined_in_repo"][:8])]
+    return "\n".join(lines)
+
+
+def text_scaffold(payload):
+    if payload.get("status") != "done":
+        return _na_text(payload, "scaffolded")
+    out = payload.get("files") or []
+    lines = ["Scaffolded `%s` from `%s`: %d files, %s lines, %d tokens "
+             "renamed." % (payload.get("new_name"), payload.get("source"),
+                           len(out), payload.get("total_lines"),
+                           payload.get("tokens_renamed") or 0)]
+    renames = payload.get("renames") or {}
+    if renames:
+        lines.append("Renames: %s" % ", ".join(
+            "`%s` -> `%s`" % pair for pair in renames.items()))
+    if out:
+        lines += ["", "| out | from | lines | renamed | validated |",
+                  "| --- | --- | --- | --- | --- |"]
+        for row in out[:15]:
+            lines.append("| `%s` | `%s` | %s | %s | %s |" % (
+                row.get("out"), row.get("template") or "", row.get("lines"),
+                row.get("renamed"), row.get("validated")))
+    if payload.get("skipped"):
+        lines += ["", "Skipped: %s." % ", ".join(payload["skipped"][:10])]
+    if payload.get("warnings"):
+        lines += ["", "Warnings: %s." % "; ".join(payload["warnings"][:5])]
+    gate = payload.get("gate")
+    if isinstance(gate, dict):
+        lines += ["", "Tree gate: %s" % ("failed" if _gate_bad(gate)
+                                         else "passed")]
+        for error in (gate.get("errors") or [])[:4]:
+            lines.append("- %s" % error)
+    cegis = payload.get("cegis")
+    if isinstance(cegis, dict):
+        lines += ["", "CEGIS dropped %d segment%s over %d pass%s, %s."
+                  % (len(cegis.get("dropped") or []),
+                     "" if len(cegis.get("dropped") or []) == 1 else "s",
+                     cegis.get("passes") or 0,
+                     "" if (cegis.get("passes") or 0) == 1 else "es",
+                     "gate clean" if cegis.get("terminated_clean")
+                     else "gate still failing")]
+        for row in (cegis.get("dropped") or [])[:6]:
+            lines.append("- dropped `%s` (gate named `%s`)"
+                         % (row.get("segment"), row.get("gate_named")))
+    return "\n".join(lines)
+
+
+def text_generate(payload):
+    if payload.get("status") != "done":
+        return _na_text(payload, "generated")
+    model = payload.get("model") or {}
+    stats = payload.get("stats") or {}
+    lines = ["`%s`: %s shapes discovered, %s eligible, %s filled."
+             % (payload.get("target") or ".", stats.get("shapes"),
+                stats.get("eligible"), stats.get("filled"))]
+    if model.get("status") != "done":
+        lines.append("Model fills: na (%s)." % (model.get("reason") or
+                                               "unspecified"))
+    for row in payload.get("shapes") or []:
+        shape = row.get("shape") or {}
+        lines += ["", "### `%s` (%s, %s statements)"
+                  % (shape.get("qualname"), shape.get("kind"),
+                     shape.get("statements")),
+                  "", "Ticket: `%s`" % row.get("ticket"),
+                  "", "Slots: %s" % (", ".join(
+                      "`%s`" % slot.get("text") for slot in row.get("slots") or [])
+                      or "none")]
+        gates = row.get("gates")
+        if isinstance(gates, dict):
+            lines.append("Gates: %s" % ", ".join(
+                "%s=%s" % (key, value) for key, value in gates.items()))
+        for fill in (row.get("fills") or [])[:8]:
+            lines.append("- `%s` -> `%s`%s" % (
+                fill.get("slot"), fill.get("gen"),
+                " (unchanged)" if fill.get("same") else ""))
+    return "\n".join(lines)
+
+
+RENDERERS = {"code_status": text_status, "code_review": text_review,
+             "code_outline": text_outline, "code_explain": text_explain,
+             "code_scaffold": text_scaffold, "code_generate": text_generate}
+
+HANDLERS = {"code_status": do_status, "code_review": do_review,
+            "code_outline": do_outline, "code_explain": do_explain,
+            "code_scaffold": do_scaffold, "code_generate": do_generate}
+
+_VERDICTS = {"done": "done", "abstain": "na", "na": "na"}
+
+
+def presentation(payload):
+    """The part of a reply a call row draws, in the size a row needs.
+
+    A row states the verdict, the file or shape, the count that matters and
+    the reason when there is none. All of it is derivable from the payload, and
+    none of it is the reply itself: a client that stores this slice does not
+    store the reply twice.
+    """
+    status = payload.get("status") or "done"
+    pin = payload.get("pin") or {}
+    model = payload.get("model") if isinstance(payload.get("model"), dict) else {}
+    shapes = payload.get("shapes")
+    return {
+        "verdict": _VERDICTS.get(status, status),
+        "tool": payload.get("tool") or payload.get("action") or "",
+        "file": payload.get("file") or payload.get("target") or "",
+        "reason": payload.get("reason") or pin.get("reason") or "",
+        "findings": (payload.get("total_findings")
+                     if payload.get("total_findings") is not None
+                     else len(payload.get("findings") or [])),
+        "shapes": len(shapes) if isinstance(shapes, list) else 0,
+        "model": model.get("status") or "",
+        "ready": bool(payload.get("ready")),
+    }
+
+
+# --- JSON-RPC ---------------------------------------------------------------
+
+def send(payload):
+    sys.stdout.write(json.dumps(payload, default=str) + "\n")
+    sys.stdout.flush()
+
+
+def reply(request_id, result):
+    send({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+
+def fail(request_id, code, message):
+    send({"jsonrpc": "2.0", "id": request_id,
+          "error": {"code": code, "message": message}})
+
+
+def handle(request):
+    """One JSON-RPC message in, at most one response out."""
+    method = request.get("method")
+    request_id = request.get("id")
+    params = request.get("params") or {}
+    if method == "initialize":
+        requested = params.get("protocolVersion") or PROTOCOL_VERSION
+        reply(request_id, {"protocolVersion": requested,
+                           "capabilities": {"tools": {"listChanged": False}},
+                           "serverInfo": SERVER_INFO})
+    elif method in ("notifications/initialized", "initialized",
+                    "notifications/cancelled"):
+        return  # notifications carry no id and take no answer
+    elif method == "ping":
+        reply(request_id, {})
+    elif method == "tools/list":
+        reply(request_id, {"tools": tool_specs()})
+    elif method == "tools/call":
+        name = params.get("name")
+        handler = HANDLERS.get(name)
+        if handler is None:
+            fail(request_id, -32602, "unknown tool %r" % name)
+            return
+        try:
+            payload = handler(params.get("arguments") or {})
+        except KeyError as exc:
+            fail(request_id, -32602, "missing argument %s" % exc)
+            return
+        except Exception as exc:  # a tool error is content, not a dead session
+            log("%s failed: %s" % (name, traceback.format_exc().strip()))
+            reply(request_id, {"content": [{"type": "text",
+                                            "text": "%s failed: %s: %s" % (
+                                                name, type(exc).__name__, exc)}],
+                               "isError": True})
+            return
+        # Every reply carries the slice a call row needs, computed once here so
+        # the six tools cannot disagree about what a verdict looks like.
+        payload["presentation"] = presentation(payload)
+        render = RENDERERS.get(name)
+        text = (render(payload) if render is not None
+                else json.dumps(payload, indent=2, default=str))
+        reply(request_id, {"content": [{"type": "text", "text": text}],
+                           "structuredContent": payload})
+    else:
+        if request_id is not None:
+            fail(request_id, -32601, "unsupported method %r" % method)
+
+
+def main():
+    log("ready, %d tools, base %s" % (
+        len(tool_specs()), rebar_paths.resolved()["source"] or "missing"))
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+        except ValueError as exc:
+            log("undecodable line: %s" % exc)
+            continue
+        if isinstance(request, list):  # batch
+            for one in request:
+                handle(one)
+            continue
+        handle(request)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

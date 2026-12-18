@@ -10,12 +10,14 @@ between 128 and 192 bytes of conditioning while the slot it must fill is about
 35 bytes, so the branch works exactly as far as the template fits.
 
 The model lives in the **base repo, `rebar`**, pinned here as the
-**`vendor/rebar` submodule** so a clone builds the same core the branch was
-measured against. Scripts import it through **`model/core.py`**, the single
-seam: it prefers the submodule, falls back to a sibling `../rebar` or
-`REBAR_HOME`, records which checkout it used (`REBAR_SOURCE`) and which it
-skipped and why (`REBAR_SKIPPED`). `byte_agent` comes from the sibling
-`eclipse/src`. The architecture of record is
+**`vendor/rebar` submodule** (relative URL `../rebar`) so a clone builds the
+same core the branch was measured against. `model/BASE_PIN` names the one
+commit the branch expects, and the gitlink records the same commit. Scripts
+import it through **`model/core.py`**, the single seam:
+`model/rebar_paths.py` resolves `REBAR_HOME`, then the submodule, then a
+sibling `../rebar`, records which checkout it used (`REBAR_SOURCE`), which it
+skipped and why (`REBAR_SKIPPED`), and its HEAD against the pin (`REBAR_PIN`).
+`byte_agent` comes from the sibling `eclipse/src`. The architecture of record is
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the dated numbers are in
 [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 
@@ -98,10 +100,36 @@ cd rebar-code
 python3 run_suites.py
 ```
 
-That runs the four suites without touching the corpora: 4 of 4 on this
-machine, about 5 seconds. The evaluation line needs the checkpoints and a GPU;
+That runs every suite without touching the corpora, in seconds. The model
+suites need torch; without it they fail on the import and the rest still run. The evaluation line needs the checkpoints and a GPU;
 step by step in [`docs/QUICKSTART.md`](docs/QUICKSTART.md). What the model can
 and cannot substitute, in [`docs/MODEL.md`](docs/MODEL.md).
+
+## From a harness (MCP)
+
+`codegen/server.py` serves the branch's code tools over MCP on stdio, so a
+session calls them as tools instead of remembering flags. `codegen/serve`
+starts it with the checkout's own interpreter: `.venv/bin/python` when one
+exists, else `python3`.
+
+```bash
+bash codegen/serve     # the stdio server; an MCP client speaks JSON-RPC to it
+```
+
+| Tool | What it does |
+|---|---|
+| `code_status` | Which base checkout resolved, its HEAD against `model/BASE_PIN`, the gitlink, the checkpoints, and which base tool sources can be imported |
+| `code_review` | Deterministic review of a file or a whole tree: ruff, pyflakes, node, and pure-AST structural checks, with line numbers and no generated comments |
+| `code_outline` | A Python module's structure as the parser sees it: docstring, imports, classes with methods, functions with spans |
+| `code_explain` | Parsed facts for a file and one symbol: signature, statements, calls, callees defined here, and every call site that reaches it |
+| `code_scaffold` | Stamp a template tree with one shared rename map, through the base's CEGIS loop, recording every dropped segment |
+| `code_generate` | Discover shapes, derive their slots, and fill them with the byte model when torch, a checkpoint and the retrieval index are present |
+
+Every reply carries a Markdown summary in `content` and the same fields in
+`structuredContent` with a `presentation` slice. A component that is missing
+(a linter, torch, a checkpoint) is answered as `na` with the reason, never
+guessed at. `python3 codegen/setup.py --smoke` checks the path and
+round-trips every tool.
 
 ## How it is built
 
@@ -174,6 +202,8 @@ Everything runs from the root: `python3 run_suites.py` for every suite,
 | Variable or flag | Effect |
 |---|---|
 | `REBAR_HOME` | Which base checkout the seam uses, ahead of the submodule |
+| `REBAR_ALLOW_PIN_DRIFT` | `1` keeps a base checkout whose HEAD is not `model/BASE_PIN`, for a deliberate A/B run; the drift is still recorded |
+| `REBAR_MODEL_DIR`, `REBAR_DATA_ROOT` | Where checkpoints and corpora are read from; default `/data/ornith-byte` |
 | `--ckpt` | Which checkpoint to evaluate or sample from |
 | `--mode` | `cold`, `trainidx` or `streamidx`; several scripts accept a list |
 | `REBAR_DECODER`, `REBAR_INTENT_CKPT` | Passed through to the base when its product path is used |

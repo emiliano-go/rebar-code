@@ -13,27 +13,39 @@ From a clone to a scored generation, on one machine with a GPU.
 | Corpora | `/data/ornith-byte/plain/` and `targets/`, built by `training/codegen_corpus3.py` |
 | Network | only the clone, and the submodule it pulls |
 
-The base model comes in as the `vendor/rebar` submodule, so clone with
-`--recurse-submodules` or run `git submodule update --init` afterwards. An
-interpreter without torch silently degrades to rules only, which reads as a
-quality regression rather than a missing dependency, so use the venv.
+The base model comes in as the `vendor/rebar` submodule (relative URL
+`../rebar`), so clone with `--recurse-submodules` or run
+`git submodule update --init` afterwards. `model/BASE_PIN` names the commit
+the branch expects and the gitlink records the same one; `REBAR_HOME` points
+the seam at another checkout, and `REBAR_ALLOW_PIN_DRIFT=1` is only for a
+deliberate run against a different commit. An interpreter without torch
+silently degrades to rules only, which reads as a quality regression rather
+than a missing dependency, so use the venv.
 
 ## One command
 
 ```bash
 git clone --recurse-submodules https://github.com/emiliano-go/rebar-code
 cd rebar-code
+python3 codegen/setup.py --smoke
 python3 run_suites.py
 ```
 
-Four suites, about five seconds, no corpus and no checkpoint needed:
+Six suites, seconds, no corpus and no checkpoint needed (the model
+suites need torch; without it they fail on the import):
 
 | Suite | What it proves |
 |---|---|
 | `model/core_test.py` | the seam loads both checkpoint generations, the gate is trained in v7 and identity in v6, and sub-chunk timing hits a within-tile repeat |
-| `model/sync_test.py` | the decoder copy still matches the base body, and every seam export resolves |
+| `model/sync_test.py` | the decoder copy still matches the base body, every seam export resolves, and the checkout, gitlink and `BASE_PIN` name one commit |
+| `model/rebar_paths_test.py` | the resolver picks `REBAR_HOME` over the submodule over the sibling, and skips a drifted or incomplete checkout for the reason it reports |
 | `model/copyfix2_test.py` | the branch-owned retrieval index passes its correctness battery |
 | `codegen/shapegen_test.py` | shape discovery, slot derivation, ticket round trips, and the grading ladder |
+| `codegen/server_test.py` | the MCP server: handshake, six tools with schemas, a round trip per tool, and JSON-RPC errors |
+
+`python3 codegen/setup.py --smoke` checks the same ground from the outside: the
+base checkout and pin, the tools, torch and the checkpoints (reported as
+optional when absent), the MCP round trip, and shape discovery in this tree.
 
 ## First evaluation
 
@@ -67,6 +79,22 @@ taken from the corpus or passed directly with `--prompt_doc`.
 | Shape, slot and ticket coverage of a codebase | `codegen/shapegen.py` (no checkpoint needed) |
 | Acceptance gates | `codegen/codegen_gates.py` |
 
+## From a harness (MCP)
+
+`codegen/server.py` serves the code tools over MCP on stdio:
+`code_status`, `code_review`, `code_outline`, `code_explain`,
+`code_scaffold`, `code_generate`. Start it with the checkout's interpreter:
+
+```bash
+bash codegen/serve
+```
+
+`codegen/serve` prefers `.venv/bin/python` when the checkout has one and
+falls back to `python3`. For example, a client can ask `code_review` for a
+file and get grounded findings with line numbers, or ask `code_explain` for
+one symbol and get its parsed signature, statements and call sites. A
+component that is not installed is answered as `na` with the reason.
+
 ## When something goes wrong
 
 | Symptom | What it is |
@@ -76,6 +104,8 @@ taken from the corpus or passed directly with `--prompt_doc`.
 | `textshards` not found | the base dropped that module on 08/12. The seam imports it optionally, and only the corpus builders need it |
 | Checkpoint not found | the path is outside the repo by design: `/data/ornith-byte/` |
 | `sync_test` fails after a base update | the pin moved. Re-run `git submodule update --remote vendor/rebar`, then commit the gitlink |
+| `base pin` reports a HEAD that is not `BASE_PIN` | the submodule is at another commit. `git submodule update --init`, or set `REBAR_ALLOW_PIN_DRIFT=1` for a deliberate A/B run |
+| `gitlink` reports a mismatch | `model/BASE_PIN` and the staged `vendor/rebar` commit disagree: commit the gitlink and `BASE_PIN` together |
 | Decode much slower than 10 ms per step | another process holds the GPU. Check `nvidia-smi`, or run the eval on CPU |
 | A generation is a valid endpoint but nonsense | expected below the reach: the shape is copied and the intent is not there. `docs/MODEL.md` has the numbers |
 

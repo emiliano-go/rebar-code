@@ -11,6 +11,29 @@ find out what it can generate for it, and where it stops.
 | `codegen_diag2.py` | The open-book exam: `ByteIndexV2` retrieval in front of generation, with retrieval quality and gate behaviour recorded |
 | `slot_editor.py` | Deterministic-intent slot editing: `slice_lines` plus the slot editor, where a fixed intent leaves the model only the body to fill |
 | `shapegen.py` | The general form of the same claim: discovers shapes, slots and tickets in any Python tree, fills the structure on the measured path, and grades the result on a ladder instead of a boolean |
+| `codeinspect.py` | Grounded repository inspection behind the MCP tools: AST facts and a bounded call-site scan, plus the base's review/outline/scaffold wrapped over disk targets |
+| `server.py` | The MCP stdio server: `code_status`, `code_review`, `code_outline`, `code_explain`, `code_scaffold`, `code_generate` as newline-delimited JSON-RPC |
+| `server_test.py` | The MCP contract test: handshake, six tools with schemas, one round trip per tool, and JSON-RPC errors |
+| `serve` | The executable launcher: resolves its own directory, prefers the checkout's `.venv`, falls back to `python3` |
+| `setup.py` | Setup/smoke check: base checkout and pin, base tools, optional torch and checkpoints; `--smoke` round-trips every MCP tool and discovers shapes |
+
+## From a harness
+
+`codegen/server.py` speaks MCP on stdio, so a session gets the branch's verbs
+as tools. Start it with `bash codegen/serve` (or `python3 codegen/server.py`).
+
+| Tool | Backed by |
+|---|---|
+| `code_status` | `rebar_paths.report()` plus torch, lint engines and base tool paths |
+| `code_review` | the base's `rebar_code.review()` |
+| `code_outline` | the base's `rebar_code.outline()` |
+| `code_explain` | `codeinspect.explain()`, pure AST facts |
+| `code_scaffold` | the base's `rebar_code.scaffold_cegis()` |
+| `code_generate` | `shapegen.py` discovery and grading, filled through `slot_editor.gen_span` when the model components exist |
+
+Every reply is a Markdown summary in `content` and the same fields in
+`structuredContent` with a `presentation` slice. A missing linter, torch or
+checkpoint is answered as `na` with the reason.
 
 ## The general path
 

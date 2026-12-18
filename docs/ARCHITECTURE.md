@@ -17,11 +17,14 @@ module table, and every suite sits next to the module it tests, named
 ## 1. Dependency on the base
 
 The standard branch is the `rebar` repo, pinned here as the `vendor/rebar`
-submodule, and it owns the network, the loop, the copy machinery, and the
-product tools. Nothing here forks it.
+submodule with the relative URL `../rebar`, and it owns the network, the
+loop, the copy machinery, and the product tools. Nothing here forks it.
+`model/BASE_PIN` is the single source of the commit this branch is measured
+against, and the gitlink names the same commit.
 
-**One seam.** `model/core.py` resolves the base checkout - `REBAR_HOME`, then
-`vendor/rebar`, then a sibling `../rebar` - and puts both base layouts on
+**One seam.** `model/rebar_paths.py` resolves the base checkout - `REBAR_HOME`,
+then `vendor/rebar`, then a sibling `../rebar` - and `model/core.py` imports
+the winner and puts both base layouts on
 `sys.path`: `model/` and `research/scripts/` after the base's 08/12
 restructure, the flat root and `research/` before it, plus the sibling
 `eclipse/src` for `byte_agent`. It re-exports what the branch uses:
@@ -29,16 +32,26 @@ restructure, the flat root and `research/` before it, plus the sibling
 checkpoint constants, and the two loaders plus `decode`. Every script
 imports through it; a core change lands in one place.
 
-A candidate is skipped, with the reason kept in `REBAR_SKIPPED`, when it
-predates the `model/` layout, so a pin left behind an old base commit cannot
-shadow a working checkout and fail with a bare import error; `REBAR_SOURCE`
-names the one in use. `textshards` is imported optionally for the same
-reason both layouts are handled: the base dropped that module in the 08/12
-restructure, and only the training corpus builders need a shard loader, so
-the model, decoder and eval paths stay importable.
+A candidate is skipped, with the reason kept in `REBAR_SKIPPED`, when it has
+no checkout, is an uninitialized submodule, lacks the core modules, or its
+HEAD disagrees with `model/BASE_PIN`; `REBAR_SOURCE` names the one in use and
+`REBAR_PIN` reports its HEAD against the pin. A sibling checkout that is
+*ahead* of the pin is accepted (a developer working on both repositories
+keeps it ahead); `REBAR_ALLOW_PIN_DRIFT=1` keeps any other checkout for a
+deliberate A/B run and still records the drift. `textshards` is imported
+optionally for the same reason both layouts are handled: the base dropped
+that module in the 08/12 restructure, and only the training corpus builders
+need a shard loader, so the model, decoder and eval paths stay importable.
 
-**Keeping in sync.** `git submodule update --remote vendor/rebar` moves the
-pin; commit the gitlink to adopt it.
+**Moving the pin.** Put the parent commit in `model/BASE_PIN`, update
+`vendor/rebar` to that commit, and commit the gitlink and `BASE_PIN`
+together. `git submodule update --init` checks out the recorded gitlink;
+`git submodule update --remote vendor/rebar` follows the parent branch's tip
+in the submodule checkout, but it updates neither `BASE_PIN` nor the gitlink.
+A checkout at another commit is skipped with the reason in `REBAR_SKIPPED`;
+`REBAR_ALLOW_PIN_DRIFT=1` keeps it for a deliberate A/B run and still
+records the drift in `REBAR_PIN`. `python3 codegen/setup.py` reports all
+three (checkout, pin, gitlink) and fails when they disagree.
 
 **One copied file.** `model/rebarloop_fast.py` is a copy of the base decoder
 whose loop body is required to stay byte-identical, only its import
@@ -101,10 +114,36 @@ level; `codegen/codegen_diag.py`, `codegen/codegen_diag2.py`, `research/build_pr
 diagnostic batteries. `codegen/slot_editor.py` is the deterministic-intent slot
 editor.
 
-## 6. Verification
+## 6. MCP server
+
+`codegen/server.py` serves the branch's tools over MCP on stdio
+(newline-delimited JSON-RPC 2.0, one object per line, nothing else on
+stdout). `codegen/serve` is the executable launcher the harness spawns: it
+resolves its own directory, prefers a `.venv` inside the checkout, and falls
+back to `python3`.
+
+| Tool | Backed by |
+|---|---|
+| `code_status` | `rebar_paths.report()` plus this process's torch, lint engines and base tool paths |
+| `code_review` | the base's `tool_system/rebar_code.py` `review()` over a disk target or a tree |
+| `code_outline` | the base's `outline()` |
+| `code_explain` | `codeinspect.explain()`, pure AST facts and a bounded call-site scan |
+| `code_scaffold` | the base's `scaffold_cegis()`, over a template tree on disk |
+| `code_generate` | `codegen/shapegen.py` discovery and grading, filling through `slot_editor.gen_span` when the model components exist |
+
+Each tool declares an input schema and an output schema, and every reply
+carries a Markdown summary in `content` plus the same fields in
+`structuredContent` with a `presentation` slice. A tool error is `isError`
+content, not a dead session; an absent component is `na` with the reason.
+`codegen/setup.py --smoke` runs the round trip, `codegen/server_test.py` is
+the contract test.
+
+## 7. Verification
 
 | check | what it proves |
 |---|---|
 | `model/core_test.py` | the seam loads both checkpoint generations; the gate is trained in v7 and identity in v6; sub-chunk timing hits the within-tile repeat the tile wrapper cannot; gate output and exact mixing are sane |
-| `model/sync_test.py` | the decoder copy matches the base body, and every seam export resolves |
+| `model/sync_test.py` | the decoder copy matches the base body, every seam export resolves, and the checkout, gitlink and `BASE_PIN` name one commit |
+| `model/rebar_paths_test.py` | the resolver's order and its refusal reasons: `REBAR_HOME` over submodule over sibling, pin mismatch skipped, sibling-ahead and `REBAR_ALLOW_PIN_DRIFT` kept, gitlink read from mode 160000 only |
 | `model/copyfix2_test.py` | the branch-owned retrieval index passes its correctness battery |
+| `codegen/server_test.py` | the MCP contract: handshake, six tools with schemas, one real round trip per tool with a `presentation` slice, and JSON-RPC errors for a bad tool, a missing argument and an unknown method |

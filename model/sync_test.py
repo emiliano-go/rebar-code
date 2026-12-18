@@ -9,7 +9,9 @@ This test makes both relationships executable:
      up here the moment the pin moves, and the seam import block is the
      only permitted difference;
   2. every name core.py re-exports must resolve, so the seam cannot
-     claim an export the base no longer provides.
+     claim an export the base no longer provides;
+  3. the checkout, the gitlink and ``model/BASE_PIN`` all name the same
+     commit, so a pin move that forgot one of the three fails here.
 
 The base is whatever ``core.REBAR`` resolved: the pinned ``vendor/rebar``
 submodule when one is checked out, the sibling checkout otherwise. Both
@@ -25,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 sys.path.insert(0, HERE)
 import core  # noqa: E402
+import rebar_paths  # noqa: E402
 
 # The checkout the branch actually runs on, not an assumed directory.
 REBAR = core.REBAR
@@ -50,6 +53,15 @@ def body_from(path, marker='dev = "cuda"'):
 
 def main():
     print("BASE %s (%s)" % (REBAR, core.REBAR_SOURCE))
+    pin = rebar_paths.BASE_PIN
+    gate("BASE_PIN is a full 40-hex sha",
+         len(pin) == 40 and all(c in "0123456789abcdef" for c in pin), pin)
+    gate("the resolved checkout is at BASE_PIN",
+         rebar_paths.head(REBAR) == pin, rebar_paths.head(REBAR))
+    gate("the gitlink is mode 160000 at BASE_PIN",
+         rebar_paths.gitlink_sha() == pin, rebar_paths.gitlink_sha())
+    gate("the resolver reports the pin on the winner",
+         core.REBAR_PIN.get("expected") == pin, core.REBAR_PIN)
     copy = os.path.join(HERE, "rebarloop_fast.py")
     base = next((p for p in (os.path.join(REBAR, "rebarloop_fast.py"),
                              os.path.join(REBAR, "model",
@@ -58,8 +70,8 @@ def main():
     if base is None:
         gate("the base ships the decoder the copy came from", False,
              "no rebarloop_fast.py in %s or its model/" % REBAR)
-        print("SYNC-DONE %d/%d" % (len(core.__all__) + 2 - len(FAILS),
-                                   len(core.__all__) + 2))
+        print("SYNC-DONE %d/%d" % (len(core.__all__) + 6 - len(FAILS),
+                                   len(core.__all__) + 6))
         return 1
 
     b, c = body_from(base), body_from(copy)
@@ -73,7 +85,7 @@ def main():
     missing = [n for n in core.__all__ if not hasattr(core, n)]
     gate("every seam export resolves", not missing, ",".join(missing))
 
-    total = len(core.__all__) + 2
+    total = len(core.__all__) + 6
     print("SYNC-DONE %d/%d" % (total - len(FAILS), total))
     return 1 if FAILS else 0
 

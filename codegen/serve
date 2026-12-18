@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Start the code model's MCP server with this checkout's interpreter.
+#
+# The harness spawns this beside a copy of the repository, so the script
+# resolves its own directory rather than trusting a working directory, and it
+# prefers a .venv inside the checkout so a machine's own interpreter is never
+# modified.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  PY="$ROOT/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+else
+  echo "rebar-code: no python3 found; install Python 3.10 or newer" >&2
+  exit 127
+fi
+
+exec "$PY" "$HERE/server.py"
