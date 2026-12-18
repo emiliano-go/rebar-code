@@ -34,6 +34,9 @@ as tools. Start it with `bash codegen/serve` (or `python3 codegen/server.py`).
 Every reply is a Markdown summary in `content` and the same fields in
 `structuredContent` with a `presentation` slice. A missing linter, torch or
 checkpoint is answered as `na` with the reason.
+| `definitions.py` | Rich definition extraction: every class and function (methods, nested ones, async) with signature, parameter kinds, annotations and defaults, return, docstring, decorators, bases, captures, recursion, complexity, patterns and line notes, from `ast` + `symtable` only |
+| `explain.py` | The reader-facing layer over it: `analyze_*`, `outline_*`, `review_*`, `explain_definition`, the optional model phrasing hook, and the CLI |
+| `explain_bench.py` | Before/after over the fixture corpus: the base `outline` handler vs this extractor, counts only |
 
 ## The general path
 
@@ -74,6 +77,29 @@ python3 codegen/shapegen.py --root /path/to/repo --model    # fill the slots
 The corpus builders and the SFT entry point are in `training/`, the probe
 batteries and the closed experiments in `research/`, and the decoder CLI in
 `scripts/`. Nothing here trains or builds data.
+
+## Explaining code
+
+`explain.py` turns any Python text or file into a structured explanation
+without running it. It exists because the base `outline` handler only sees a
+module's top level: a class is its name plus method names, a function is its
+name plus an argument count, and a complex definition (decorated factory,
+async generator, closure over a loop variable, class in a function) loses
+exactly the structure that made it worth reading.
+
+```bash
+python3 codegen/explain.py path/to/file.py            # the explanation
+python3 codegen/explain.py path/to/file.py --outline  # the module map
+python3 codegen/explain.py path/to/file.py --review   # findings
+python3 codegen/explain.py path/to/file.py --definition Leaf.render
+python3 codegen/explain.py --snippet 'def f(x: int = 1) -> int: return x'
+python3 codegen/explain.py path/to/file.py --json     # the full report
+```
+
+Every report field is a fact from the tree with its line numbers, or the word
+`unavailable` with the reason. The full contract, the measured before/after
+and the integration points for the code tools are in
+[`docs/EXPLAIN.md`](../docs/EXPLAIN.md).
 
 ## Import convention
 

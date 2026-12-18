@@ -49,6 +49,14 @@ re-measured rather than inherited.
   result on a ladder instead of a boolean. On the app it finds 49 definitions
   and 99 fillable statements; on the harness tree, 77 definitions including 11
   methods and 440 slots. Coverage mode needs no checkpoint and no GPU.
+- **Explaining code, not just listing it.** `codegen/explain.py` reads any
+  Python text or file with `ast` + `symtable` and returns, per definition,
+  purpose (the docstring or `unavailable`), inputs and outputs, control flow,
+  structural side effects, complexity, patterns and line-level notes. On its
+  eight-fixture corpus it finds 46 definitions where the base outline handler
+  finds 21, with signatures, returns, decorators, bases and async flags the
+  base does not report at all. No checkpoint needed:
+  [docs/EXPLAIN.md](docs/EXPLAIN.md).
 - **Measurement that attributes a hit.** `codegen/codegen_eval.py` scores
   cold, `trainidx` and `streamidx` modes separately, so a hit can be
   attributed to retrieval rather than to the model.
@@ -191,7 +199,7 @@ tests, one README per package.
 | `training/` | Corpus builders v1 to v3, the SFT entry point, sample rendering, [training/README.md](training/README.md) |
 | `research/` | Probe batteries and the two closed reach experiments, [research/README.md](research/README.md) |
 | `scripts/` | `decode7.py`, the standalone v7 decoder CLI |
-| `docs/` | `ARCHITECTURE.md`, `MODEL.md`, `QUICKSTART.md`, `MEASUREMENTS.md` |
+| `docs/` | `ARCHITECTURE.md`, `MODEL.md`, `QUICKSTART.md`, `MEASUREMENTS.md`, `EXPLAIN.md` |
 | `vendor/` | The base repo, as the pinned submodule |
 
 Everything runs from the root: `python3 run_suites.py` for every suite,
