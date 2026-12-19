@@ -29,6 +29,8 @@ find out what it can generate for it, and where it stops.
 | `lsp_test.py` | Framed JSON-RPC, diagnostics, shutdown/exit |
 | `hooks/pre-commit` | A ready-to-install git hook: blocks a finding, fails open when the checkout is absent |
 | `shapegen_bench.py` | The reproducible before/after measurement for the complex-slot and repair paths, with negative controls; needs no checkpoint |
+| `eval_suite.py` | The honest product evaluation: per-category cases with Wilson intervals, held-out/canary/perturbation guards, and a separate model rung that is `na` without a GPU |
+| `eval_suite_test.py` | Self-checks for the harness instrument itself: interval, aggregation, AST oracle, fixture integrity, canary and determinism |
 | `shapegen_test.py`, `shapegen_complex_test.py` | The recorded-baseline regression suite and the suite for the complex/repair additions |
 
 ## From a harness
