@@ -150,6 +150,16 @@ def _dedent_source(source):
 
 
 def _py_files(root):
+    """The Python files under ``root``; a file root is itself when it is one.
+
+    Callers hand over a repository, a subtree, or the one file a target
+    resolved to, so the walk has to accept all three instead of silently
+    finding nothing for a file.
+    """
+    if os.path.isfile(root):
+        if root.endswith(".py"):
+            yield root
+        return
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for name in sorted(filenames):
@@ -231,6 +241,9 @@ def discover(roots, max_file_bytes=400_000, include_classes=False):
     """
     shapes, skipped = [], 0
     for root in roots:
+        # A root may be one file (a tool target that resolved to it), so the
+        # path a shape records is relative to the directory that holds it.
+        rel_root = root if os.path.isdir(root) else os.path.dirname(root)
         for path in _py_files(root):
             try:
                 if os.path.getsize(path) > max_file_bytes:
@@ -243,7 +256,7 @@ def discover(roots, max_file_bytes=400_000, include_classes=False):
                 skipped += 1
                 continue
             lines = text.splitlines()
-            _collect(tree, os.path.relpath(path, root), lines,
+            _collect(tree, os.path.relpath(path, rel_root), lines,
                      _line_offsets(lines), shapes,
                      include_classes=include_classes)
     return shapes, skipped

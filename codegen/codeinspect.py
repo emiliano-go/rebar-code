@@ -11,7 +11,11 @@ resolves it, so the tools and the model always describe the same checkout.
 """
 
 import ast
+import fnmatch
 import os
+import re
+import shutil
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,6 +31,8 @@ SKIP_DIRS = {".git", "__pycache__", "node_modules", "venv", ".venv", "build",
 MAX_FILE_BYTES = 400_000
 MAX_FILES = 2000
 MAX_READ_BYTES = 1_000_000
+#: How much of a file is probed for a NUL byte before it is called binary.
+BINARY_PROBE = 8192
 
 
 # --- the tree ---------------------------------------------------------------
@@ -67,6 +73,36 @@ def read_source(path):
     """The file as text, bounded; raises OSError like open does."""
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         return fh.read(MAX_READ_BYTES)
+
+
+def read_text(path):
+    """The file decoded as text, or None when it is binary or unreadable.
+
+    A search must not paste a NUL-laden object file into a reply, and the
+    first NUL is the cheap, conventional test for binary content.
+    """
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(MAX_READ_BYTES)
+    except OSError:
+        return None
+    if b"\x00" in data[:BINARY_PROBE]:
+        return None
+    return data.decode("utf-8", "replace")
+
+
+def bounded(value, low, high, name):
+    """An integer argument clamped to ``[low, high]``, refusing non-numbers.
+
+    Clamping a number is a range decision; a value that is not a number at all
+    is a caller mistake, and it is named in the error instead of silently
+    becoming the default.
+    """
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("%s must be an integer, got %r" % (name, value))
+    return max(low, min(high, number))
 
 
 def rel(path, root):
@@ -238,26 +274,46 @@ def _enclosing(tree):
     return out
 
 
+CALLER_SCAN_FILES = 500
+
+
 def _callers(root, name, scope, limit=20):
     """Where ``name`` is called under ``scope``, with the enclosing function.
 
     AST, not text: a comment or a string naming it is not a caller. Bounded by
-    ``limit`` files scanned and ``limit`` hits reported.
+    ``CALLER_SCAN_FILES`` files scanned and ``limit`` hits reported, and the
+    second return value says a bound was reached: a silent cap reads as
+    "these are all the call sites".
+
+    A call is matched on the last dotted segment, because ``store.get`` may
+    be the only way to reach a method named ``get``; each row keeps the whole
+    callee and whether that was an exact or a suffix match, so a same-named
+    method on another object is visible rather than silently counted.
     """
-    hits = []
-    for path in py_files(scope, limit=limit * 25):
+    hits, scanned = [], 0
+    for path in py_files(scope, limit=CALLER_SCAN_FILES):
+        scanned += 1
         try:
             tree = ast.parse(read_source(path))
         except (OSError, SyntaxError, ValueError):
             continue
         owners = _enclosing(tree)
+        seen = set()
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and _dotted(node.func).split(".")[-1] == name:
-                hits.append({"file": rel(path, root), "line": node.lineno,
-                             "in": owners.get(node, "")})
-                if len(hits) >= limit:
-                    return hits
-    return hits
+            if not isinstance(node, ast.Call):
+                continue
+            callee = _dotted(node.func)
+            if callee.split(".")[-1] != name:
+                continue
+            if (node.lineno, callee) in seen:  # two calls on one line
+                continue
+            seen.add((node.lineno, callee))
+            hits.append({"file": rel(path, root), "line": node.lineno,
+                         "in": owners.get(node, ""), "callee": callee,
+                         "match": "exact" if callee == name else "suffix"})
+            if len(hits) >= limit:
+                return hits, True
+    return hits, scanned >= CALLER_SCAN_FILES
 
 
 def _definition_index(root, scope, limit=MAX_FILES):
@@ -294,6 +350,7 @@ def symbol_facts(node, path, root, tree, scope):
     definitions = _definition_index(root, scope)
     callees = [definitions[c.split(".")[-1]] for c in calls
                if c.split(".")[-1] in definitions][:20]
+    callers, callers_truncated = _callers(root, short, scope)
     return {
         "name": node.name,
         "kind": type(node).__name__,
@@ -306,7 +363,8 @@ def symbol_facts(node, path, root, tree, scope):
         "statements": statements,
         "calls": calls[:40],
         "callees_defined_in_repo": callees,
-        "callers": _callers(root, short, scope),
+        "callers": callers,
+        "callers_truncated": callers_truncated,
     }
 
 
@@ -324,17 +382,36 @@ def explain(root, target, symbol="", scope=""):
                           % (target, root)}
     if os.path.isdir(path):
         return {"status": "na", "reason": "not_a_file",
-                "detail": "%s is a directory; explain takes one file "
-                          "(code_outline maps a tree)" % rel(path, root)}
+                "detail": "%s is a directory; explain takes one file"
+                          % rel(path, root)}
     try:
         text = read_source(path)
         tree = ast.parse(text)
-    except (OSError, SyntaxError, ValueError) as exc:
+    except SyntaxError as exc:
+        # This tool parses Python. A .js/.sql/.sh file is not "unreadable";
+        # it is a language this tool does not parse, and the caller should
+        # be pointed at the tools that do read it.
+        hint = ("" if path.endswith(".py") else
+                "; this tool parses Python only - use code_outline or "
+                "code_search for other languages")
+        return {"status": "na", "reason": "unreadable",
+                "detail": "%s: %s%s" % (rel(path, root), exc, hint)}
+    except (OSError, ValueError) as exc:
         return {"status": "na", "reason": "unreadable",
                 "detail": "%s: %s" % (rel(path, root), exc)}
     facts = module_facts(path, root, tree=tree, text=text)
-    scan = os.path.abspath(scope) if scope else os.path.dirname(path)
-    if not os.path.isdir(scan):
+    if scope:
+        # scope is a path like target: relative names resolve under the
+        # repository, not under whatever directory the server was started in,
+        # and a scope that resolves to nothing is said rather than silently
+        # replaced by the target's directory.
+        scan = resolve_target(root, scope)
+        if scan is None or not os.path.isdir(scan):
+            facts.update({"status": "na", "reason": "no_scope",
+                          "detail": "no directory at %r under %s"
+                                    % (scope, root)})
+            return facts
+    else:
         scan = os.path.dirname(path)
     facts["scope"] = rel(scan, root)
     if symbol:
@@ -347,6 +424,219 @@ def explain(root, target, symbol="", scope=""):
         facts["symbol"] = symbol_facts(found, path, root, tree, scan)
     facts["status"] = "done"
     return facts
+
+
+# --- search and symbols -----------------------------------------------------
+
+def _matches_glob(pattern, relpath):
+    """Whether a repository-relative path matches a caller's glob.
+
+    A pattern without a separator matches the basename, so ``*.py`` means
+    every Python file anywhere rather than only the ones at the top.
+    """
+    if "/" in pattern:
+        return fnmatch.fnmatch(relpath, pattern)
+    return fnmatch.fnmatch(os.path.basename(relpath), pattern)
+
+
+def _occurrences(line, needle, pattern):
+    """The columns where the query starts in one line."""
+    if pattern is not None:
+        return [match.start() for match in pattern.finditer(line)]
+    columns, start = [], 0
+    while needle:
+        found = line.find(needle, start)
+        if found < 0:
+            break
+        columns.append(found)
+        start = found + max(1, len(needle))
+    return columns
+
+
+def _search_file(path, relpath, needle, pattern, fold, context, budget):
+    """Matches in one file, up to ``budget``: ``(rows, cut)``.
+
+    ``rows`` is None when the file is binary or unreadable, so the caller can
+    count it as skipped rather than as searched-and-empty. ``cut`` says the
+    budget was reached inside this file, which is the only honest way to stop
+    early: a silent stop reads as "no more matches".
+    """
+    text = read_text(path)
+    if text is None:
+        return None, False
+    rows, lines = [], text.splitlines()
+    for number, line in enumerate(lines, 1):
+        haystack = line.lower() if fold else line
+        for column in _occurrences(haystack, needle, pattern):
+            row = {"file": relpath, "line": number, "column": column + 1,
+                   "text": line[:400]}
+            if context:
+                row["before"] = lines[max(0, number - 1 - context):number - 1]
+                row["after"] = lines[number:number + context]
+            rows.append(row)
+            if len(rows) >= budget:
+                return rows, True
+    return rows, False
+
+
+def search(root, query, target="", regex=False, case_sensitive=True,
+           glob="", context=0, max_results=50):
+    """Text or regular-expression matches in a file or under a tree.
+
+    Every file is read as text with a binary probe, so the reply never
+    carries an object file; the walk is the same bounded, skip-listed one the
+    other tools use. ``max_results`` caps the match list and ``truncated``
+    says the cap was reached, because a silent cap reads as "that was all".
+    """
+    root = os.path.abspath(root)
+    if not isinstance(query, str) or not query:
+        return {"status": "na", "reason": "empty_query",
+                "detail": "query must be a non-empty string"}
+    path = resolve_target(root, target) if target else root
+    if path is None:
+        return {"status": "na", "reason": "no_target",
+                "detail": "no file or directory at %r under %s"
+                          % (target, root)}
+    context = bounded(context, 0, 3, "context")
+    max_results = bounded(max_results, 1, 500, "max_results")
+    if glob and not isinstance(glob, str):
+        raise ValueError("glob must be a string, got %r" % (glob,))
+    pattern = None
+    if regex:
+        try:
+            pattern = re.compile(
+                query, 0 if case_sensitive else re.IGNORECASE)
+        except re.error as exc:
+            return {"status": "na", "reason": "bad_pattern",
+                    "detail": "%r is not a valid regex: %s" % (query, exc)}
+    needle = query if case_sensitive else query.lower()
+    fold = not case_sensitive and pattern is None
+    files = [path] if os.path.isfile(path) else walk_files(path)
+    matches, files_scanned, files_matched, skipped = [], 0, 0, 0
+    truncated = False
+    for one in files:
+        relpath = rel(one, root)
+        if glob and not _matches_glob(glob, relpath):
+            continue
+        if _size(one) > MAX_FILE_BYTES:
+            skipped += 1
+            continue
+        rows, cut = _search_file(one, relpath, needle, pattern, fold,
+                                 context, max_results - len(matches))
+        if rows is None:
+            skipped += 1
+            continue
+        files_scanned += 1
+        if rows:
+            files_matched += 1
+            matches += rows
+        if cut:
+            truncated = True
+            break
+    return {"status": "done", "root": root, "target": rel(path, root),
+            "query": query, "regex": bool(regex),
+            "case_sensitive": bool(case_sensitive), "glob": glob,
+            "matches": matches, "total_matches": len(matches),
+            "files_scanned": files_scanned, "files_matched": files_matched,
+            "skipped_files": skipped, "truncated": truncated}
+
+
+def _definitions_named(tree, name):
+    """Every definition in one module that the caller's name selects.
+
+    ``name`` is a bare name (matches any definition with it, methods
+    included) or a qualified one (``Class.method``), matched against the
+    nesting the parser recorded.
+    """
+    out = []
+    for qualname, node in _named_definitions(tree):
+        if qualname == name or node.name == name \
+                or qualname.endswith("." + name):
+            out.append((qualname, node))
+    return out
+
+
+def _symbol_definitions(tree, name, limit):
+    """Matching definitions in one module, capped at ``limit``."""
+    rows = []
+    for qualname, node in _definitions_named(tree, name):
+        rows.append({
+            "qualname": qualname, "name": node.name,
+            "kind": type(node).__name__, "line": node.lineno,
+            "signature": (_signature(node)
+                          if not isinstance(node, ast.ClassDef)
+                          else "class %s" % node.name)})
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _symbol_callers(tree, short, relpath, limit):
+    """Call sites of ``short`` in one module, capped at ``limit``."""
+    rows, owners = [], None
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call)
+                and _dotted(node.func).split(".")[-1] == short):
+            continue
+        if owners is None:
+            owners = _enclosing(tree)
+        rows.append({"file": relpath, "line": node.lineno,
+                     "in": owners.get(node, "")})
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def symbols(root, name, target="", scope="", limit=20):
+    """Definitions of ``name`` and the call sites that reach it.
+
+    One parse per file answers both questions, so a lookup costs one walk of
+    the scope rather than two. Both lists are capped by ``limit`` and
+    ``truncated`` says a cap was hit; the scope is a path relative to the
+    repository or absolute, like every other target.
+    """
+    root = os.path.abspath(root)
+    if not isinstance(name, str) or not name.strip():
+        return {"status": "na", "reason": "empty_name",
+                "detail": "name must be a non-empty string"}
+    name = name.strip()
+    path = resolve_target(root, target) if target else root
+    if path is None:
+        return {"status": "na", "reason": "no_target",
+                "detail": "no file or directory at %r under %s"
+                          % (target, root)}
+    scan = resolve_target(root, scope) if scope else (
+        path if os.path.isdir(path) else os.path.dirname(path))
+    if scan is None or not os.path.isdir(scan):
+        return {"status": "na", "reason": "no_scope",
+                "detail": "no directory at %r under %s" % (scope, root)}
+    limit = bounded(limit, 1, 200, "limit")
+    short = name.split(".")[-1]
+    definitions, callers = [], []
+    files_scanned = 0
+    truncated = False
+    for one in py_files(scan):
+        try:
+            tree = ast.parse(read_source(one))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        files_scanned += 1
+        if len(definitions) < limit:
+            rows = _symbol_definitions(tree, name, limit - len(definitions))
+            for row in rows:
+                row["file"] = rel(one, root)
+            definitions += rows
+            truncated = truncated or len(definitions) >= limit
+        if len(callers) < limit:
+            callers += _symbol_callers(tree, short, rel(one, root),
+                                       limit - len(callers))
+            truncated = truncated or len(callers) >= limit
+        if len(definitions) >= limit and len(callers) >= limit:
+            break
+    return {"status": "done", "name": name, "root": root,
+            "scope": rel(scan, root), "definitions": definitions,
+            "callers": callers, "files_scanned": files_scanned,
+            "truncated": truncated}
 
 
 # --- generation -------------------------------------------------------------
@@ -430,13 +720,10 @@ def generate(root, target="", limit=3, use_model=False, ckpt="", gate_ckpt="",
         return {"status": "na", "reason": "no_target",
                 "detail": "no file or directory at %r under %s"
                           % (target, root)}
-    search = [path if os.path.isdir(path) else os.path.dirname(path)]
+    search = [path]
     shapes, skipped = shapegen.discover(search)
-    if not os.path.isdir(path):
-        shapes = [s for s in shapes if s.path and
-                  os.path.basename(s.path) == os.path.basename(path)]
     eligible = [s for s in shapes
-                if 1 <= len(s.nodes) <= 12][:max(1, int(limit))]
+                if 1 <= len(s.nodes) <= 12][:bounded(limit, 1, 50, "limit")]
     ready, reason = (_model_ready(ckpt, gate_ckpt, index) if use_model
                      else (False, "not requested; pass use_model=true to fill"))
     session = None
@@ -479,8 +766,81 @@ def _base_rebar_code():
     return base_module("rebar_code")
 
 
+#: The base names its engine functions in ``engines_na``; a reader wants the
+#: engine, not the private function that wraps it.
+ENGINE_LABELS = {"ruff_findings": "ruff", "pyflakes_findings": "pyflakes"}
+
+
+def _ruff_works():
+    """Whether the ruff on PATH actually starts, and why not when it does not.
+
+    ``shutil.which`` finds a shim that may belong to another interpreter (a
+    pyenv version without ruff), and the base's whole-tree review turns that
+    failed run into an empty finding list, which reads as a clean tree.
+    Checking here keeps a broken engine from being reported as zero findings.
+    """
+    exe = shutil.which("ruff")
+    if not exe:
+        return False, "ruff is not installed"
+    try:
+        done = subprocess.run([exe, "--version"], capture_output=True,
+                              text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, "ruff could not start: %s" % exc
+    if done.returncode != 0:
+        tail = (done.stderr or done.stdout or "").strip().splitlines()
+        return False, "ruff does not run: %s" % (
+            tail[-1] if tail else "exit %d" % done.returncode)
+    return True, ""
+
+
+def _total_lines(files, limit=400):
+    """Lines across the files the base would review, bounded like it is."""
+    total = 0
+    for one in files[:limit]:
+        try:
+            total += len(read_source(one).splitlines())
+        except OSError:
+            continue
+    return total
+
+
+def _review_honesty(got, files=None):
+    """Make a review's verdict mean what it says.
+
+    Three lies are possible in the base's payload, and each is corrected
+    here rather than in the pinned checkout: an engine function name instead
+    of an engine name, ``clean`` when no engine ran at all (or the file type
+    has no engine), and ``lines`` meaning "python files" in tree mode.
+    """
+    if not isinstance(got, dict):
+        return got
+    got["engines_na"] = sorted({ENGINE_LABELS.get(name, name)
+                                for name in got.get("engines_na") or []})
+    if got.get("status") != "done":
+        return got
+    if "no-engine" in got["engines_na"]:
+        got.update({"status": "na", "reason": "unsupported_type",
+                    "detail": "no review engine for %r files"
+                              % (got.get("ext") or "this")})
+        got["clean"] = False
+        return got
+    if files is not None:
+        got["files"] = len(files)
+        got["lines"] = _total_lines(files)
+    if not got.get("findings") and got["engines_na"]:
+        got["clean"] = False
+        got["reason"] = "engines_unavailable"
+        got["detail"] = ("no finding, but these engines did not run: %s"
+                         % ", ".join(got["engines_na"]))
+    return got
+
+
 def review(root, target, mode="lint"):
     """The base's review handler over a disk target or a whole tree."""
+    if mode not in ("lint", "security"):
+        return {"status": "na", "reason": "bad_mode",
+                "detail": "mode must be lint or security, got %r" % (mode,)}
     root = os.path.abspath(root)
     path = resolve_target(root, target) if target else None
     if path is None:
@@ -488,17 +848,21 @@ def review(root, target, mode="lint"):
                 "detail": "no file or directory at %r under %s"
                           % (target, root)}
     security = mode == "security"
+    files = None
     if os.path.isdir(path):
+        ok, why = _ruff_works()
+        if not ok:
+            return {"status": "na", "reason": "no_tool",
+                    "detail": why + " - whole-tree review needs it"}
         files = py_files(path)
         text = "review code" + (" for security" if security else "")
     else:
-        files = []
         text = ("review %s for security" if security else "review %s") % path
-    got = _base_rebar_code().review(files, text)
+    got = _base_rebar_code().review(files or [], text)
     if got is None:
         return {"status": "na", "reason": "not_a_review_command",
                 "detail": text}
-    return got
+    return _review_honesty(got, files)
 
 
 def outline(root, target):
@@ -541,3 +905,103 @@ def scaffold(root, instruction, template_root=""):
         return {"status": "na", "reason": "not_a_scaffold_command",
                 "detail": instruction}
     return got
+
+
+# --- git --------------------------------------------------------------------
+
+GIT_ACTIONS = ("status", "diff", "log", "show")
+MAX_GIT_BYTES = 64_000
+#: A revision name, not an option: no leading dash, no revision:path syntax,
+#: so a caller cannot smuggle a flag or an arbitrary file read into argv.
+_REVISION = re.compile(r"^[A-Za-z0-9_./~^@{}-]+$")
+
+
+def _repo_path(root, path):
+    """``path`` as a repository-relative pathspec, or "" when not given.
+
+    Absolute paths are accepted only inside ``root``: a git query is about
+    this repository, and a pathspec is not a door to the rest of the disk.
+    """
+    if not path:
+        return ""
+    text = os.path.expanduser(str(path))
+    target = os.path.abspath(text if os.path.isabs(text)
+                            else os.path.join(root, text))
+    try:
+        inside = os.path.commonpath([root, target]) == root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise ValueError("path is outside the repository: %r" % (path,))
+    return os.path.relpath(target, root)
+
+
+def _revision(value):
+    """A revision argument that can only be a revision."""
+    if not value:
+        return ""
+    if not isinstance(value, str) or value.startswith("-") \
+            or not _REVISION.match(value):
+        raise ValueError("not a revision name: %r" % (value,))
+    return value
+
+
+def git(root, action="status", path="", rev="", staged=False, limit=10,
+        stat=False):
+    """One read-only git query in a repository, with bounded output.
+
+    The argv is built here from a closed set of actions, so nothing a caller
+    sends becomes a git option, and no action can write: there is no add,
+    commit, checkout or push. ``argv`` is in the reply, because a diff that
+    surprised its reader should show what was actually asked.
+    """
+    root = os.path.abspath(root)
+    if action not in GIT_ACTIONS:
+        return {"status": "na", "reason": "bad_action",
+                "detail": "action must be one of %s"
+                          % ", ".join(GIT_ACTIONS)}
+    if not shutil.which("git"):
+        return {"status": "na", "reason": "no_tool",
+                "detail": "git is not installed"}
+    try:
+        argv = _git_argv(action, _repo_path(root, path), _revision(rev),
+                         bool(staged), bounded(limit, 1, 100, "limit"),
+                         bool(stat))
+    except ValueError as exc:
+        return {"status": "na", "reason": "bad_argument", "detail": str(exc)}
+    try:
+        done = subprocess.run(
+            ["git", "-C", root, "--no-pager", "-c", "core.pager=cat"]
+            + argv, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"status": "na", "reason": "git_failed", "detail": str(exc)}
+    stdout, stderr = done.stdout or "", done.stderr or ""
+    truncated = (len(stdout) > MAX_GIT_BYTES
+                 or len(stderr) > MAX_GIT_BYTES)
+    if done.returncode != 0 and "not a git repository" in stderr:
+        return {"status": "na", "reason": "not_a_repository",
+                "detail": stderr.strip().splitlines()[0][:200]}
+    return {"status": "done", "action": action, "root": root, "argv": argv,
+            "exit_code": done.returncode, "stdout": stdout[:MAX_GIT_BYTES],
+            "stderr": stderr[:MAX_GIT_BYTES], "truncated": truncated}
+
+
+def _git_argv(action, path, rev, staged, limit, stat):
+    """The git arguments for one action, from validated parts only."""
+    pathspec = ["--", path] if path else []
+    if action == "status":
+        return ["status", "--short", "--branch"] + pathspec
+    if action == "diff":
+        argv = ["diff", "--no-ext-diff", "--no-color", "-U3"]
+        if staged:
+            argv.append("--cached")
+        if rev:
+            argv.append(rev)
+        return argv + pathspec
+    if action == "log":
+        return (["log", "--no-color", "--oneline", "-n", str(limit)]
+                + ([rev] if rev else []) + pathspec)
+    argv = ["show", "--no-color", "--no-ext-diff"]
+    if stat:
+        argv.append("--stat")
+    return argv + [rev or "HEAD"] + pathspec

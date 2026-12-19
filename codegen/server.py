@@ -10,6 +10,9 @@ verbs instead of asking a person to remember CLI flags:
     code_scaffold   stamp a template tree with one shared rename map (CEGIS)
     code_generate   discover shapes, derive slots, fill them with the model
     code_run        run a snippet, test or build in a bounded sandbox
+    code_search     text or regex matches across a file or a tree
+    code_symbols    where a name is defined and where it is called
+    code_git        read-only status, diff, log and show
 
 Every tool is backed by real code: ``model/rebar_paths.py`` resolves the base
 checkout, the base's own ``tool_system/rebar_code.py`` does review, outline
@@ -56,6 +59,10 @@ import runner  # noqa: E402
 
 SERVER_INFO = {"name": "rebar-code", "version": "0.1.0"}
 PROTOCOL_VERSION = "2025-06-18"
+#: Versions this server answers in the same wire shape. A client that asks for
+#: anything else is answered with the latest one it supports, as the MCP
+#: lifecycle requires, instead of an echo the client cannot rely on.
+SUPPORTED_PROTOCOLS = (PROTOCOL_VERSION,)
 
 
 def log(message):
@@ -102,6 +109,7 @@ OUTPUT_SCHEMAS = {
             "action": {"type": "string"},
             "file": {"type": "string"},
             "lines": {"type": "number"},
+            "files": {"type": "number"},
             "ext": {"type": "string"},
             "mode": {"type": "string"},
             "findings": {"type": "array", "items": {"type": "object"}},
@@ -146,6 +154,7 @@ OUTPUT_SCHEMAS = {
             "functions": {"type": "array", "items": {"type": "object"}},
             "symbol": {"type": "object"},
             "scope": {"type": "string"},
+            "callers_truncated": {"type": "boolean"},
             "reason": {"type": "string"},
             "detail": {"type": "string"},
             "presentation": {"type": "object"},
@@ -223,7 +232,71 @@ OUTPUT_SCHEMAS = {
             "presentation": {"type": "object"},
         },
     },
+    "code_search": {
+        "type": "object",
+        "required": ["status", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "root": {"type": "string"},
+            "target": {"type": "string"},
+            "query": {"type": "string"},
+            "regex": {"type": "boolean"},
+            "case_sensitive": {"type": "boolean"},
+            "glob": {"type": "string"},
+            "matches": {"type": "array", "items": {"type": "object"}},
+            "total_matches": {"type": "number"},
+            "files_scanned": {"type": "number"},
+            "files_matched": {"type": "number"},
+            "skipped_files": {"type": "number"},
+            "truncated": {"type": "boolean"},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "presentation": {"type": "object"},
+        },
+    },
+    "code_symbols": {
+        "type": "object",
+        "required": ["status", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "name": {"type": "string"},
+            "root": {"type": "string"},
+            "scope": {"type": "string"},
+            "definitions": {"type": "array", "items": {"type": "object"}},
+            "callers": {"type": "array", "items": {"type": "object"}},
+            "files_scanned": {"type": "number"},
+            "truncated": {"type": "boolean"},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "presentation": {"type": "object"},
+        },
+    },
+    "code_git": {
+        "type": "object",
+        "required": ["status", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "action": {"type": "string"},
+            "root": {"type": "string"},
+            "argv": {"type": "array", "items": {"type": "string"}},
+            "exit_code": {"type": "number"},
+            "stdout": {"type": "string"},
+            "stderr": {"type": "string"},
+            "truncated": {"type": "boolean"},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "presentation": {"type": "object"},
+        },
+    },
 }
+
+
+#: MCP tool annotations. Hints only (a client must not trust them), but they
+#: are how a client tells a read from an execution before it asks the person.
+_READ_ONLY_ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False,
+                          "idempotentHint": True, "openWorldHint": False}
+_MUTATING_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False,
+                         "idempotentHint": False, "openWorldHint": True}
 
 
 def tool_specs():
@@ -289,18 +362,19 @@ def tool_specs():
         {
             "name": "code_explain",
             "description": (
-                "Explain a file, and optionally one symbol in it, from parsed "
-                "facts: module docstring and imports, class and function "
-                "tables, and for a symbol its signature, decorators, "
-                "docstring, statements, calls, the callees defined in the "
-                "repository, and every call site that reaches it. scope "
-                "bounds that call-site scan (default: the file's directory)."),
+                "Explain a Python file, and optionally one symbol in it, "
+                "from parsed facts: module docstring and imports, class and "
+                "function tables, and for a symbol its signature, "
+                "decorators, docstring, statements, calls, the callees "
+                "defined in the repository, and every call site that reaches "
+                "it. scope bounds that call-site scan (default: the file's "
+                "directory; pass '.' for the repository)."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "The file to explain."},
+                        "description": "The Python file to explain."},
                     "symbol": {
                         "type": "string", "default": "",
                         "description": "Optional name, or Class.method, to "
@@ -450,9 +524,97 @@ def tool_specs():
                 },
             },
         },
+        {
+            "name": "code_search",
+            "description": (
+                "Search a file or tree for literal text or a regular "
+                "expression and return file:line:column matches, optionally "
+                "with surrounding context. Binary and oversized files are "
+                "skipped, a glob narrows the walk, and truncated says the "
+                "match cap was reached. This is the discovery verb: find a "
+                "name, an error string or a config key before reading files."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string",
+                              "description": "Text or regex to find."},
+                    "target": {"type": "string", "default": "",
+                               "description": "File or directory, relative "
+                                              "to the repository or absolute; "
+                                              "default the repository."},
+                    "regex": {"type": "boolean", "default": False},
+                    "case_sensitive": {"type": "boolean", "default": True},
+                    "glob": {"type": "string", "default": "",
+                             "description": "Only paths matching this glob, "
+                                            "e.g. '*.py' or 'codegen/*.py'."},
+                    "context": {"type": "number", "default": 0,
+                                "description": "Lines of context around each "
+                                               "match (0-3)."},
+                    "max_results": {"type": "number", "default": 50},
+                },
+                "required": ["query"],
+            },
+        },
+        {
+            "name": "code_symbols",
+            "description": (
+                "Find where a name is defined and where it is called: every "
+                "matching definition (nested and qualified names included) "
+                "with file, line and signature, plus every call site with the "
+                "function that encloses it. scope bounds the scan (default: "
+                "the target). One parse per file; both lists are capped and "
+                "truncated says so."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string",
+                             "description": "Bare name or Class.method."},
+                    "target": {"type": "string", "default": ""},
+                    "scope": {"type": "string", "default": "",
+                              "description": "Directory to scan; default the "
+                                             "target."},
+                    "limit": {"type": "number", "default": 20},
+                },
+                "required": ["name"],
+            },
+        },
+        {
+            "name": "code_git",
+            "description": (
+                "Read-only git queries in a repository: status, diff "
+                "(optionally staged), log and show, with output bounded. "
+                "The argv is built from a closed action set, so no call can "
+                "write, add, commit or push, and it is echoed in the reply. "
+                "root defaults to this repository; path is a pathspec inside "
+                "it."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": list(codeinspect.GIT_ACTIONS),
+                               "default": "status"},
+                    "root": {"type": "string", "default": "",
+                             "description": "Repository to query; default "
+                                            "this checkout."},
+                    "path": {"type": "string", "default": "",
+                             "description": "Pathspec inside the repository."},
+                    "rev": {"type": "string", "default": "",
+                            "description": "Revision for diff, log or show."},
+                    "staged": {"type": "boolean", "default": False},
+                    "limit": {"type": "number", "default": 10},
+                    "stat": {"type": "boolean", "default": False},
+                },
+            },
+        },
     ]
     for spec in specs:
         spec["outputSchema"] = OUTPUT_SCHEMAS[spec["name"]]
+        # Annotations are hints a client may use to decide whether a call
+        # needs approval. Everything here only reads the repository except
+        # code_run, which executes code (in a disposable sandbox).
+        spec["annotations"] = (
+            _MUTATING_ANNOTATIONS if spec["name"] == "code_run"
+            else _READ_ONLY_ANNOTATIONS)
     return specs
 
 
@@ -530,7 +692,7 @@ def do_run(args):
         code=args.get("code", ""),
         language=args.get("language", "python"),
         command=args.get("command"),
-        files=args.get("files") or {},
+        files=args.get("files"),
         stdin=args.get("stdin"),
         timeout_s=args.get("timeout_s", runner.DEFAULT_TIMEOUT_S),
         memory_mb=args.get("memory_mb", runner.DEFAULT_MEMORY_MB),
@@ -538,9 +700,40 @@ def do_run(args):
         disk_mb=args.get("disk_mb", runner.DEFAULT_DISK_MB),
         network=bool(args.get("network", False)),
         shell=bool(args.get("shell", False)),
-        env=args.get("env") or {},
-        deps=args.get("deps") or [],
+        env=args.get("env"),
+        deps=args.get("deps"),
         keep_workspace=bool(args.get("keep_workspace", False)))
+
+
+def do_search(args):
+    return codeinspect.search(
+        ROOT, args["query"], target=args.get("target", ""),
+        regex=bool(args.get("regex", False)),
+        case_sensitive=bool(args.get("case_sensitive", True)),
+        glob=args.get("glob", ""), context=args.get("context", 0),
+        max_results=args.get("max_results", 50))
+
+
+def do_symbols(args):
+    return codeinspect.symbols(
+        ROOT, args["name"], target=args.get("target", ""),
+        scope=args.get("scope", ""), limit=args.get("limit", 20))
+
+
+def do_git(args):
+    root = ROOT
+    if args.get("root"):
+        root = codeinspect.resolve_target(ROOT, args["root"])
+        if root is None:
+            return {"status": "na", "reason": "no_target",
+                    "detail": "no file or directory at %r under %s"
+                              % (args["root"], ROOT)}
+        if not os.path.isdir(root):
+            root = os.path.dirname(root)
+    return codeinspect.git(
+        root, action=args.get("action", "status"), path=args.get("path", ""),
+        rev=args.get("rev", ""), staged=bool(args.get("staged", False)),
+        limit=args.get("limit", 10), stat=bool(args.get("stat", False)))
 
 
 # --- replies ----------------------------------------------------------------
@@ -601,9 +794,13 @@ def text_review(payload):
     if payload.get("status") != "done":
         return _na_text(payload, "reviewed")
     findings = payload.get("findings") or []
-    head = ("`%s`: %s lines, %s mode, %s finding%s%s."
-            % (payload.get("file"), payload.get("lines"),
-               payload.get("mode"), payload.get("total_findings", len(findings)),
+    where = ("`%s`: %s files, %s lines" % (
+        payload.get("file"), payload.get("files"), payload.get("lines"))
+        if payload.get("files") is not None
+        else "`%s`: %s lines" % (payload.get("file"), payload.get("lines")))
+    head = ("%s, %s mode, %s finding%s%s."
+            % (where, payload.get("mode"),
+               payload.get("total_findings", len(findings)),
                "" if payload.get("total_findings") == 1 else "s",
                ", clean" if payload.get("clean") else ""))
     lines = [head]
@@ -699,11 +896,17 @@ def text_explain(payload):
         if symbol.get("callers"):
             lines += ["", "Called from:"]
             for row in symbol["callers"][:10]:
-                lines.append("- `%s:%s` in `%s`" % (
-                    row.get("file"), row.get("line"), row.get("in") or "(module)"))
+                mark = ("" if row.get("match") != "suffix"
+                        else " via `%s` (name only)" % row.get("callee"))
+                lines.append("- `%s:%s` in `%s`%s" % (
+                    row.get("file"), row.get("line"),
+                    row.get("in") or "(module)", mark))
         else:
-            lines += ["", "No call site found under `%s`."
-                      % payload.get("scope")]
+            lines += ["", "No call site found under `%s`. The scope defaults "
+                      "to the file's directory; pass scope='.' to search the "
+                      "repository (tests included)." % payload.get("scope")]
+        if symbol.get("callers_truncated"):
+            lines.append("(the call-site list is capped; more may exist)")
         if symbol.get("callees_defined_in_repo"):
             lines += ["", "Calls into definitions here: %s" % ", ".join(
                 "`%s` (%s:%s)" % (row.get("name"), row.get("file"),
@@ -729,8 +932,29 @@ def text_scaffold(payload):
                   "| --- | --- | --- | --- | --- |"]
         for row in out[:15]:
             lines.append("| `%s` | `%s` | %s | %s | %s |" % (
-                row.get("out"), row.get("template") or "", row.get("lines"),
-                row.get("renamed"), row.get("validated")))
+                row.get("out"), row.get("template") or row.get("src") or "-",
+                row.get("lines"), row.get("renamed"), row.get("validated")))
+    # The base returns the stamped text in ``output``; a table of names is not
+    # the thing the caller asked for, so show a bounded slice of it here and
+    # say what stayed in structuredContent.
+    output = payload.get("output") or {}
+    if output:
+        lines += ["", "Generated files:"]
+        budget, shown = 60, 0
+        for name in list(output)[:3]:
+            body = str(output[name]).splitlines()
+            cut = body[:max(0, budget)]
+            note = ("" if len(cut) == len(body)
+                    else " (first %d of %d lines)" % (len(cut), len(body)))
+            lines += ["", "`%s`%s:" % (name, note), fence("", "\n".join(cut))]
+            budget -= len(cut)
+            shown += 1
+            if budget <= 0:
+                break
+        if shown < len(output):
+            left = len(output) - shown
+            lines.append("(%d more file%s in structuredContent.output)"
+                         % (left, "" if left == 1 else "s"))
     if payload.get("skipped"):
         lines += ["", "Skipped: %s." % ", ".join(payload["skipped"][:10])]
     if payload.get("warnings"):
@@ -814,15 +1038,105 @@ def text_run(payload):
     return "\n".join(lines)
 
 
+def text_search(payload):
+    if payload.get("status") != "done":
+        return _na_text(payload, "searched")
+    total = payload.get("total_matches") or 0
+    matched = payload.get("files_matched") or 0
+    scanned = payload.get("files_scanned") or 0
+    lines = ["`%s`: %d match%s in %d file%s, %d file%s scanned%s."
+             % (payload.get("target") or ".",
+                total, "" if total == 1 else "es",
+                matched, "" if matched == 1 else "s",
+                scanned, "" if scanned == 1 else "s",
+                ", truncated" if payload.get("truncated") else "")]
+    if not total:
+        lines.append("No match for `%s`." % payload.get("query"))
+        if payload.get("skipped_files"):
+            lines.append("%d file%s skipped (binary, oversized or unreadable)."
+                         % (payload["skipped_files"],
+                            "" if payload["skipped_files"] == 1 else "s"))
+        return "\n".join(lines)
+    last = None
+    for row in (payload.get("matches") or [])[:40]:
+        if row.get("file") != last:
+            lines += ["", "`%s`" % row.get("file")]
+            last = row.get("file")
+        number = row.get("line")
+        before = row.get("before") or []
+        for offset, text in enumerate(before):
+            lines.append("  %s | %s" % (number - len(before) + offset,
+                                        text[:200]))
+        lines.append("- %s:%s `%s`" % (number, row.get("column"),
+                                       (row.get("text") or "").strip()[:200]))
+        for offset, text in enumerate(row.get("after") or [], 1):
+            lines.append("  %s | %s" % (number + offset, text[:200]))
+    if total > 40:
+        lines.append("(%d more in structuredContent.matches)" % (total - 40))
+    return "\n".join(lines)
+
+
+def text_symbols(payload):
+    if payload.get("status") != "done":
+        return _na_text(payload, "searched")
+    defs = payload.get("definitions") or []
+    calls = payload.get("callers") or []
+    lines = ["`%s` under `%s`: %d definition%s, %d call site%s%s."
+             % (payload.get("name"), payload.get("scope") or ".",
+                len(defs), "" if len(defs) == 1 else "s",
+                len(calls), "" if len(calls) == 1 else "s",
+                ", truncated" if payload.get("truncated") else "")]
+    if defs:
+        lines += ["", "Definitions:"]
+        for row in defs[:10]:
+            lines.append("- `%s` (%s) at `%s:%s` %s"
+                         % (row.get("qualname"), row.get("kind"),
+                            row.get("file"), row.get("line"),
+                            row.get("signature") or ""))
+    else:
+        lines.append("No definition named `%s`." % payload.get("name"))
+    if calls:
+        lines += ["", "Called from:"]
+        for row in calls[:15]:
+            lines.append("- `%s:%s` in `%s`"
+                         % (row.get("file"), row.get("line"),
+                            row.get("in") or "(module)"))
+    return "\n".join(lines)
+
+
+def text_git(payload):
+    if payload.get("status") != "done":
+        return _na_text(payload, "queried")
+    lines = ["`git %s` in `%s`: exit %s%s."
+             % (payload.get("action"), payload.get("root"),
+                payload.get("exit_code"),
+                ", truncated" if payload.get("truncated") else "")]
+    body = payload.get("stdout") or ""
+    if body:
+        lines += ["", fence(
+            "diff" if payload.get("action") in ("diff", "show") else "",
+            body[:6000])]
+        if len(body) > 6000:
+            lines.append("(%d more characters in structuredContent)"
+                         % (len(body) - 6000))
+    if payload.get("stderr"):
+        lines += ["", fence("", payload["stderr"][:2000])]
+    if not body and not payload.get("stderr"):
+        lines.append("(no output)")
+    return "\n".join(lines)
+
+
 RENDERERS = {"code_status": text_status, "code_review": text_review,
              "code_outline": text_outline, "code_explain": text_explain,
              "code_scaffold": text_scaffold, "code_generate": text_generate,
-             "code_run": text_run}
+             "code_run": text_run, "code_search": text_search,
+             "code_symbols": text_symbols, "code_git": text_git}
 
 HANDLERS = {"code_status": do_status, "code_review": do_review,
             "code_outline": do_outline, "code_explain": do_explain,
             "code_scaffold": do_scaffold, "code_generate": do_generate,
-            "code_run": do_run}
+            "code_run": do_run, "code_search": do_search,
+            "code_symbols": do_symbols, "code_git": do_git}
 
 _VERDICTS = {"done": "done", "abstain": "na", "na": "na"}
 
@@ -860,6 +1174,18 @@ def send(payload):
     sys.stdout.flush()
 
 
+def _error_response(request_id, code, message):
+    return {"jsonrpc": "2.0", "id": request_id,
+            "error": {"code": code, "message": message}}
+
+
+def _fail_dispatch(request_id, code, message):
+    if request_id is None:
+        log("dropped notification: %s" % message)
+        return None
+    return _error_response(request_id, code, message)
+
+
 def dispatch(request):
     """One JSON-RPC message in, the response object out.
 
@@ -867,13 +1193,29 @@ def dispatch(request):
     and the HTTP transport both go through here, so the two surfaces cannot
     disagree about what a tool call means.
     """
+    if not isinstance(request, dict):
+        return _error_response(
+            None, -32600,
+            "a JSON-RPC message must be an object, got %s"
+            % type(request).__name__)
     method = request.get("method")
     request_id = request.get("id")
-    params = request.get("params") or {}
+    if not isinstance(method, str):
+        return _fail_dispatch(request_id, -32600,
+                              "method must be a string, got %r" % (method,))
+    params = request.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return _fail_dispatch(request_id, -32602,
+                              "params must be an object, got %s"
+                              % type(params).__name__)
     if method == "initialize":
-        requested = params.get("protocolVersion") or PROTOCOL_VERSION
+        requested = params.get("protocolVersion")
+        version = (requested if requested in SUPPORTED_PROTOCOLS
+                   else PROTOCOL_VERSION)
         return {"jsonrpc": "2.0", "id": request_id,
-                "result": {"protocolVersion": requested,
+                "result": {"protocolVersion": version,
                            "capabilities": {"tools": {"listChanged": False}},
                            "serverInfo": SERVER_INFO}}
     elif method in ("notifications/initialized", "initialized",
@@ -886,17 +1228,27 @@ def dispatch(request):
                 "result": {"tools": tool_specs()}}
     elif method == "tools/call":
         name = params.get("name")
+        if not isinstance(name, str):
+            return _fail_dispatch(
+                request_id, -32602,
+                "tools/call needs a tool name string, got %r" % (name,))
         handler = HANDLERS.get(name)
         if handler is None:
-            return {"jsonrpc": "2.0", "id": request_id,
-                    "error": {"code": -32602,
-                              "message": "unknown tool %r" % name}}
+            return _fail_dispatch(request_id, -32602,
+                                  "unknown tool %r" % name)
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return _fail_dispatch(
+                request_id, -32602,
+                "arguments must be an object, got %s"
+                % type(arguments).__name__)
         try:
-            payload = handler(params.get("arguments") or {})
+            payload = handler(arguments)
         except KeyError as exc:
-            return {"jsonrpc": "2.0", "id": request_id,
-                    "error": {"code": -32602,
-                              "message": "missing argument %s" % exc}}
+            return _fail_dispatch(request_id, -32602,
+                                  "missing argument %s" % exc)
         except Exception as exc:  # a tool error is content, not a dead session
             log("%s failed: %s" % (name, traceback.format_exc().strip()))
             return {"jsonrpc": "2.0", "id": request_id,
@@ -915,15 +1267,24 @@ def dispatch(request):
                 "result": {"content": [{"type": "text", "text": text}],
                            "structuredContent": payload}}
     if request_id is not None:
-        return {"jsonrpc": "2.0", "id": request_id,
-                "error": {"code": -32601,
-                          "message": "unsupported method %r" % method}}
+        return _error_response(request_id, -32601,
+                               "unsupported method %r" % method)
     return None
 
 
 def handle(request):
-    """One JSON-RPC message in, at most one response out."""
-    payload = dispatch(request)
+    """One JSON-RPC message in, at most one response out.
+
+    A malformed message or a dispatcher bug gets an error reply; it must not
+    end a session that is otherwise healthy.
+    """
+    try:
+        payload = dispatch(request)
+    except Exception:
+        log("request failed: %s" % traceback.format_exc().strip())
+        payload = _error_response(
+            request.get("id") if isinstance(request, dict) else None,
+            -32603, "internal error")
     if payload is not None:
         send(payload)
 
@@ -942,7 +1303,7 @@ def main():
             continue
         if isinstance(request, list):  # batch
             for one in request:
-                handle(one)
+                _handle_safely(one)
             continue
         handle(request)
     return 0

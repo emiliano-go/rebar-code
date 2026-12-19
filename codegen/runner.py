@@ -803,6 +803,26 @@ def _run(code, language, command, files, stdin, timeout_s, memory_mb,
     if language not in LANGUAGES:
         return _refused("unknown-language",
                         "language must be one of %s" % (", ".join(LANGUAGES),))
+    # A wrong container type used to be silently ignored (an empty list is
+    # falsy, so files=[] ran as if no files were asked for) or iterated as
+    # characters (deps="requests" became eight one-letter packages). Refuse
+    # it by name instead.
+    if files is not None and not isinstance(files, dict):
+        return _refused("bad-files", "files must be an object of relative "
+                        "path -> text content")
+    if env is not None and not isinstance(env, dict):
+        return _refused("bad-env", "env must be an object of name -> value")
+    if deps is not None and (not isinstance(deps, (list, tuple))
+                            or not all(isinstance(dep, str) for dep in deps)):
+        return _refused("bad-deps", "deps must be a list of strings")
+    if stdin is not None and not isinstance(stdin, str):
+        return _refused("bad-stdin", "stdin must be text")
+    for name, value in (("timeout_s", timeout_s), ("memory_mb", memory_mb),
+                        ("output_kb", output_kb), ("disk_mb", disk_mb)):
+        if value is not None and (isinstance(value, bool)
+                                  or not isinstance(value, (int, float))):
+            return _refused("bad-argument",
+                            "%s must be a number, got %r" % (name, value))
     timeout_s = _clamp(timeout_s, 0.2, MAX_TIMEOUT_S)
     memory_mb = int(_clamp(memory_mb, 32, MAX_MEMORY_MB))
     output_kb = int(_clamp(output_kb, 1, MAX_OUTPUT_KB))
@@ -832,7 +852,9 @@ def _run(code, language, command, files, stdin, timeout_s, memory_mb,
         stages = [{"phase": "run", "argv": argv, "stdin": "user"}]
         script = None
     else:
-        if not isinstance(code, str) or not code.strip():
+        if not isinstance(code, str):
+            return _refused("bad-code", "code must be a string")
+        if not code.strip():
             return _refused("empty-code", "code is empty")
         floor, floor_name = _memory_floor(language)
         if memory_mb < floor:
@@ -910,7 +932,9 @@ def _run(code, language, command, files, stdin, timeout_s, memory_mb,
             "status": status,
             "reason": "",
             "detail": detail,
-            "language": language,
+            # An explicit argv is not a snippet in ``language``: nothing was
+            # interpreted as one, so the reply must not claim it was.
+            "language": "command" if command is not None else language,
             "exit_code": done["exit_code"],
             "signal": done["signal"],
             "timed_out": done["timed_out"],

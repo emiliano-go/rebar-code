@@ -140,6 +140,10 @@ reported missing just because the venv was never activated.
 | `code_scaffold` | the base's `scaffold_cegis()`, over a template tree on disk |
 | `code_generate` | `codegen/shapegen.py` discovery and grading, filling through `slot_editor.gen_span` when the model components exist |
 | `code_run` | `codegen/runner.py`: a disposable workspace, bubblewrap mounts when available, `prlimit` caps, staged compile/run snippets across the runtime table, and `codegen/proc.py` for bounded capture |
+| `code_run` | `codegen/runner.py`: a disposable workspace, bubblewrap mounts when available, `prlimit` caps, and `codegen/proc.py` for bounded capture |
+| `code_search` | `codeinspect.search()`: bounded text/regex walk with a binary probe, glob filter and explicit truncation |
+| `code_symbols` | `codeinspect.symbols()`: one parse per file for definitions and call sites, with the scope bounded and caps reported |
+| `code_git` | `codeinspect.git()`: a closed set of read-only git actions, argv echoed, output bounded, pathspec inside the repository |
 
 Each tool declares an input schema and an output schema, and every reply
 carries a Markdown summary in `content` plus the same fields in

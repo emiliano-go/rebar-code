@@ -11,7 +11,9 @@ and torch is only needed when a tool actually fills code with the model.
     python3 codegen/setup.py --json     machine readable
 
 ``code_status``, ``code_review``, ``code_outline``, ``code_explain`` and
-``code_scaffold`` need the base checkout and its tool sources; ``code_generate``
+``code_scaffold`` need the base checkout and its tool sources; ``code_search``
+and ``code_symbols`` need only the tree, ``code_git`` also the git binary, and
+``code_generate``
 fills with the model only when torch, a checkpoint and the retrieval index are
 all present, and says which one is missing otherwise. Nothing here downloads
 anything.

@@ -3,12 +3,14 @@
 The server is what a harness talks to, so this suite holds it to that job:
 
   1. ``initialize`` answers with the protocol version and its own name;
-  2. ``tools/list`` advertises exactly the seven tools, each with an input and
+  2. ``tools/list`` advertises exactly the nine tools, each with an input and
      an output schema;
   3. every tool answers a real call with a text block and a
      ``structuredContent`` payload carrying a ``presentation`` slice, using a
      temporary Python tree - no tool writes anything but JSON-RPC to stdout;
-  4. a bad tool name and a missing argument are JSON-RPC errors, not hangs.
+  4. a bad tool name and a missing argument are JSON-RPC errors, not hangs;
+  5. a malformed message (a scalar, a list where an object belongs) is an
+     error for that message and the session keeps answering.
 
 Nothing here needs torch, a checkpoint or a retrieval index: a component that
 is absent is expected to answer ``na``, which is part of the contract being
@@ -18,6 +20,7 @@ Run: python3 codegen/server_test.py
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,7 +32,8 @@ FAILS = []
 TOTAL = [0]
 
 TOOLS = ["code_status", "code_review", "code_outline", "code_explain",
-         "code_scaffold", "code_generate", "code_run"]
+         "code_scaffold", "code_generate", "code_run", "code_search",
+         "code_symbols", "code_git"]
 
 APP = '''"""A tiny app, for the tools to read."""
 import os
@@ -50,6 +54,19 @@ class Store:
         return os.path.join(key, "x")
 '''
 
+CALLS = '''def get(key):
+    return key
+
+
+class Store:
+    def get(self, key):
+        return key
+
+
+def fetch(store):
+    return store.get("x")
+'''
+
 TEMPLATE = "def hello():\n    return 'hello'\n"
 CONFIG = '{"name": "demo"}\n'
 
@@ -61,18 +78,26 @@ def gate(name, ok, detail=""):
         FAILS.append(name)
 
 
-def mcp_session(requests, timeout=240):
+def mcp_session(requests, timeout=240, cwd=ROOT):
     """One server process, the given requests, the answers and raw stdout.
 
     All requests are written before any answer is read, and the subprocess
     machinery drains both pipes: a tool that prints a lot cannot deadlock.
     Every stdout line must be JSON-RPC, which is the no-chatter gate.
+
+    A request is ``(method, params)`` or a raw string, which is how a
+    malformed message is put on the wire exactly as a broken client sends it.
     """
-    lines = "".join(json.dumps({"jsonrpc": "2.0", "id": index,
-                               "method": method, "params": params}) + "\n"
-                   for index, (method, params) in enumerate(requests, 1))
+    lines = ""
+    for index, item in enumerate(requests, 1):
+        if isinstance(item, str):
+            lines += item + "\n"
+        else:
+            method, params = item
+            lines += json.dumps({"jsonrpc": "2.0", "id": index,
+                                 "method": method, "params": params}) + "\n"
     done = subprocess.run([sys.executable, os.path.join(HERE, "server.py")],
-                          cwd=ROOT, input=lines, capture_output=True,
+                          cwd=cwd, input=lines, capture_output=True,
                           text=True, timeout=timeout)
     raw = [line for line in (done.stdout or "").splitlines() if line.strip()]
     answers = []
@@ -91,13 +116,17 @@ def call(name, arguments):
 
 
 def tree(tmp):
-    """A small Python tree with a template subtree beside it."""
+    """A small Python tree with a template subtree beside it.
+
+    Idempotent: several tests share one temporary directory and each asks
+    for the tree it needs.
+    """
     package = os.path.join(tmp, "pkg")
-    os.makedirs(package)
+    os.makedirs(package, exist_ok=True)
     with open(os.path.join(package, "app.py"), "w", encoding="utf-8") as fh:
         fh.write(APP)
     template = os.path.join(tmp, "templates", "base")
-    os.makedirs(template)
+    os.makedirs(template, exist_ok=True)
     with open(os.path.join(template, "main.py"), "w", encoding="utf-8") as fh:
         fh.write(TEMPLATE)
     with open(os.path.join(template, "conf.json"), "w", encoding="utf-8") as fh:
@@ -123,7 +152,7 @@ def test_handshake():
          init.get("protocolVersion") == "2025-06-18", init.get("protocolVersion"))
     tools = (answers[1].get("result") or {}).get("tools") or []
     names = [tool.get("name") for tool in tools]
-    gate("exactly the seven tools, by name", names == TOOLS, names)
+    gate("exactly the ten tools, by name", names == TOOLS, names)
     gate("every tool advertises an input schema",
          all(isinstance(tool.get("inputSchema"), dict) for tool in tools))
     gate("every tool advertises an output schema",
@@ -131,6 +160,14 @@ def test_handshake():
     gate("every output schema requires the presentation slice",
          all("presentation" in (tool.get("outputSchema") or {}).get(
              "required", []) for tool in tools))
+    gate("every tool carries annotations",
+         all(isinstance(tool.get("annotations"), dict) for tool in tools))
+    by_name = {tool.get("name"): tool for tool in tools}
+    gate("the code runner is the one non-read-only tool",
+         (by_name.get("code_run") or {}).get("annotations", {}).get(
+             "readOnlyHint") is False
+         and all(tool["annotations"].get("readOnlyHint") is True
+                 for name, tool in by_name.items() if name != "code_run"))
 
 
 def test_calls(tmp):
@@ -232,9 +269,12 @@ def test_calls(tmp):
         gate("code_scaffold carried the requested rename map",
              (scaffold.get("renames") or {}).get("hello") == "greet",
              scaffold.get("renames"))
-        gate("code_scaffold renamed the template's tokens",
-             any(row.get("renamed") for row in scaffold.get("files") or []),
-             [row.get("renamed") for row in scaffold.get("files") or []])
+    gate("code_scaffold renamed the template's tokens",
+         any(row.get("renamed") for row in scaffold.get("files") or []),
+         [row.get("renamed") for row in scaffold.get("files") or []])
+    gate("code_scaffold shows the stamped text, not only a file table",
+         "def greet()" in invoke(answers[5], "code_scaffold"),
+         invoke(answers[5], "code_scaffold")[:200])
 
     generate = answers[6]["result"]["structuredContent"]
     gate("code_generate discovers shapes in the tree",
@@ -275,11 +315,236 @@ def test_errors():
          answers[2].get("error"))
 
 
+def invoke(answer, _name):
+    """The text block of one tool answer, for a substring gate."""
+    content = (answer.get("result") or {}).get("content") or []
+    return content[0].get("text", "") if content else ""
+
+
+def test_protocol():
+    answers, _raw = mcp_session([("initialize", {"protocolVersion": "bogus"})])
+    gate("an unsupported protocol version is answered with the supported one",
+         (answers[0].get("result") or {}).get("protocolVersion")
+         == "2025-06-18",
+         (answers[0].get("result") or {}).get("protocolVersion"))
+
+
+def test_wire():
+    """Malformed messages are errors for that message, never the session's end."""
+    answers, raw = mcp_session([
+        "1",  # a JSON scalar is not a request
+        ("ping", {}),
+        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": {"name": "code_outline",
+                               "arguments": ["x"]}}),
+        json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                    "params": {"name": "code_outline"}}),
+        json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                    "params": {"name": "code_outline", "arguments": {}}}),
+        ("no/such", {}),
+    ])
+    gate("a malformed session still answers every message",
+         len(answers) == 6 and len(raw) == 6, (len(answers), len(raw)))
+    if len(answers) != 6:
+        return
+    gate("a non-object message is an invalid request",
+         (answers[0].get("error") or {}).get("code") == -32600, answers[0])
+    gate("the request after it still answers",
+         answers[1].get("result") == {}, answers[1])
+    gate("a non-object arguments value is invalid params",
+         (answers[2].get("error") or {}).get("code") == -32602, answers[2])
+    gate("a missing tool name is invalid params",
+         (answers[3].get("error") or {}).get("code") == -32602, answers[3])
+    gate("a missing argument is invalid params",
+         (answers[4].get("error") or {}).get("code") == -32602, answers[4])
+    gate("an unknown method is -32601",
+         (answers[5].get("error") or {}).get("code") == -32601, answers[5])
+
+
+def test_new_calls(tmp):
+    """Search, symbols, and the refusals the old surface answered wrongly."""
+    package, app = tree(tmp)
+    notes = os.path.join(tmp, "notes.md")
+    with open(notes, "w", encoding="utf-8") as fh:
+        fh.write("# notes\n")
+    answers, _raw = mcp_session([
+        call("code_search", {"query": "def add", "target": app}),
+        call("code_search", {"query": r"def (\w+)", "regex": True,
+                             "target": package, "glob": "*.py",
+                             "max_results": 2}),
+        call("code_search", {"query": "([", "regex": True}),
+        call("code_symbols", {"name": "add", "target": package}),
+        call("code_review", {"target": app, "mode": "bogus"}),
+        call("code_review", {"target": notes}),
+        call("code_explain", {"target": app, "symbol": "add",
+                              "scope": "no-such-dir"}),
+        call("code_run", {"code": "print(1)", "files": []}),
+        call("code_run", {"code": "print(1)", "deps": "requests"}),
+        call("code_run", {"command": ["echo", "hi"]}),
+    ])
+    gate("one answer per new call", len(answers) == 10, len(answers))
+    if len(answers) != 10:
+        return
+
+    found = answers[0]["result"]["structuredContent"]
+    gate("code_search finds the literal and its line",
+         found.get("total_matches") == 1
+         and (found.get("matches") or [{}])[0].get("line") == 5,
+         found.get("matches"))
+    regex = answers[1]["result"]["structuredContent"]
+    gate("code_search honors regex, glob and the result cap",
+         regex.get("total_matches") == 2 and regex.get("truncated") is True
+         and regex.get("glob") == "*.py", regex.get("total_matches"))
+    bad = answers[2]["result"]["structuredContent"]
+    gate("code_search refuses an invalid regex by name",
+         bad.get("status") == "na" and bad.get("reason") == "bad_pattern",
+         bad.get("reason"))
+
+    symbol = answers[3]["result"]["structuredContent"]
+    gate("code_symbols finds the definition",
+         [(row.get("name"), row.get("line"))
+          for row in symbol.get("definitions") or []] == [("add", 5)],
+         symbol.get("definitions"))
+    gate("code_symbols finds the call site",
+         [(os.path.basename(row.get("file") or ""), row.get("in"))
+          for row in symbol.get("callers") or []] == [("app.py", "use")],
+         symbol.get("callers"))
+
+    bad_mode = answers[4]["result"]["structuredContent"]
+    gate("code_review refuses an unknown mode instead of running lint",
+         bad_mode.get("status") == "na" and bad_mode.get("reason") == "bad_mode",
+         bad_mode.get("mode"))
+    unsupported = answers[5]["result"]["structuredContent"]
+    gate("code_review says a file type has no engine instead of clean",
+         unsupported.get("status") == "na"
+         and unsupported.get("reason") == "unsupported_type",
+         unsupported.get("reason"))
+    bad_scope = answers[6]["result"]["structuredContent"]
+    gate("code_explain refuses a scope that resolves to nothing",
+         bad_scope.get("status") == "na"
+         and bad_scope.get("reason") == "no_scope", bad_scope.get("scope"))
+
+    for index, label, reason in (
+            (7, "files", "bad-files"), (8, "deps", "bad-deps")):
+        refused = answers[index]["result"]["structuredContent"]
+        gate("code_run refuses a %s value of the wrong type" % label,
+             refused.get("status") == "refused"
+             and refused.get("reason") == reason, refused.get("reason"))
+    command = answers[9]["result"]["structuredContent"]
+    gate("code_run labels an explicit argv as command, not python",
+         command.get("language") == "command"
+         and (command.get("stdout") or "").strip() == "hi",
+         command.get("language"))
+
+
+def test_scope(tmp):
+    """A relative scope resolves from the repository, not the server's cwd."""
+    _package, app = tree(tmp)
+    answers, _raw = mcp_session([
+        call("code_explain", {"target": app, "symbol": "add",
+                              "scope": "codegen"}),
+    ], cwd=tmp)
+    explained = answers[0]["result"]["structuredContent"]
+    gate("code_explain resolves a relative scope from the repository root",
+         explained.get("scope") == "codegen", explained.get("scope"))
+
+
+def test_git(tmp):
+    """A real repository: read-only queries answer, writing and escapes do not."""
+    if not shutil.which("git"):
+        gate("code_git: git is installed (skipped)", True)
+        return
+    repo = os.path.join(tmp, "gitrepo")
+    os.makedirs(repo, exist_ok=True)
+
+    def run(*argv):
+        return subprocess.run(["git", "-C", repo] + list(argv),
+                              capture_output=True, text=True)
+    run("init", "-q")
+    run("config", "user.email", "test@example.com")
+    run("config", "user.name", "test")
+    with open(os.path.join(repo, "a.py"), "w", encoding="utf-8") as fh:
+        fh.write("x = 1\n")
+    run("add", "a.py")
+    run("commit", "-q", "-m", "first")
+    with open(os.path.join(repo, "a.py"), "w", encoding="utf-8") as fh:
+        fh.write("x = 2\n")
+    answers, _raw = mcp_session([
+        call("code_git", {"root": repo, "action": "status"}),
+        call("code_git", {"root": repo, "action": "diff"}),
+        call("code_git", {"root": repo, "action": "log", "limit": 1}),
+        call("code_git", {"root": repo, "action": "diff",
+                          "rev": "--output=/tmp/x"}),
+        call("code_git", {"root": repo, "action": "diff",
+                          "path": "../outside"}),
+        call("code_git", {"root": repo, "action": "add"}),
+    ])
+    gate("one answer per git call", len(answers) == 6, len(answers))
+    if len(answers) != 6:
+        return
+    rows = [answer["result"]["structuredContent"] for answer in answers]
+    gate("code_git status answers from a real repository",
+         rows[0].get("status") == "done" and rows[0].get("exit_code") == 0
+         and rows[0].get("argv", [""])[0] == "status", rows[0].get("argv"))
+    gate("code_git diff shows the working-tree change",
+         "-x = 1" in (rows[1].get("stdout") or "")
+         and "+x = 2" in (rows[1].get("stdout") or ""),
+         (rows[1].get("stdout") or "")[:120])
+    gate("code_git log returns the commit",
+         "first" in (rows[2].get("stdout") or ""), rows[2].get("stdout"))
+    gate("code_git refuses a revision that is an option",
+         rows[3].get("status") == "na"
+         and rows[3].get("reason") == "bad_argument", rows[3].get("detail"))
+    gate("code_git refuses a path outside the repository",
+         rows[4].get("status") == "na"
+         and rows[4].get("reason") == "bad_argument", rows[4].get("detail"))
+    gate("code_git refuses an action that would write",
+         rows[5].get("status") == "na"
+         and rows[5].get("reason") == "bad_action", rows[5].get("detail"))
+
+
+def test_honesty(tmp):
+    """A same-named callee is marked, and no engine never reads as clean."""
+    package, _app = tree(tmp)
+    calls = os.path.join(package, "calls.py")
+    with open(calls, "w", encoding="utf-8") as fh:
+        fh.write(CALLS)
+    blob = os.path.join(tmp, "data.sql")
+    with open(blob, "w", encoding="utf-8") as fh:
+        fh.write("SELECT id FROM users;\n")
+    answers, _raw = mcp_session([
+        call("code_explain", {"target": calls, "symbol": "get"}),
+        call("code_review", {"target": blob}),
+        call("code_explain", {"target": blob}),
+    ])
+    explained = answers[0]["result"]["structuredContent"]
+    callers = (explained.get("symbol") or {}).get("callers") or []
+    gate("code_explain marks a same-named method as a suffix match",
+         [(row.get("callee"), row.get("match")) for row in callers]
+         == [("store.get", "suffix")], callers)
+    reviewed = answers[1]["result"]["structuredContent"]
+    gate("code_review is not clean when no engine covers the file",
+         reviewed.get("status") == "na"
+         and reviewed.get("reason") == "unsupported_type"
+         and reviewed.get("clean") is False, reviewed.get("reason"))
+    not_python = answers[2]["result"]["structuredContent"]
+    gate("code_explain says it parses Python only instead of 'unreadable'",
+         not_python.get("status") == "na"
+         and "parses Python only" in (not_python.get("detail") or ""),
+         not_python.get("detail"))
+
+
 def main():
     test_handshake()
     test_errors()
+    test_protocol()
+    test_wire()
     with tempfile.TemporaryDirectory() as tmp:
         test_calls(tmp)
+        test_new_calls(tmp)
+        test_scope(tmp)
+        test_git(tmp)
+        test_honesty(tmp)
     print("SERVER-DONE %d/%d" % (TOTAL[0] - len(FAILS), TOTAL[0]))
     return 1 if FAILS else 0
 

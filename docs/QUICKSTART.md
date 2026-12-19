@@ -53,7 +53,7 @@ suites need torch; without it they fail on the import):
 | `model/rebar_paths_test.py` | the resolver picks `REBAR_HOME` over the submodule over the sibling, and skips a drifted or incomplete checkout for the reason it reports |
 | `model/copyfix2_test.py` | the branch-owned retrieval index passes its correctness battery |
 | `codegen/shapegen_test.py` | shape discovery, slot derivation, ticket round trips, and the grading ladder |
-| `codegen/server_test.py` | the MCP server: handshake, seven tools with schemas, a round trip per tool, and JSON-RPC errors |
+| `codegen/server_test.py` | the MCP server: handshake, ten tools with schemas, a round trip per tool, malformed-message survival, and JSON-RPC errors |
 | `codegen/runner_test.py` | the code sandbox: timeouts, caps, fork bomb, filesystem/network containment, stdin, signals, injection, env, cleanup |
 
 `python3 codegen/setup.py --smoke` checks the same ground from the outside: the
@@ -96,7 +96,8 @@ taken from the corpus or passed directly with `--prompt_doc`.
 
 `codegen/server.py` serves the code tools over MCP on stdio:
 `code_status`, `code_review`, `code_outline`, `code_explain`,
-`code_scaffold`, `code_generate`, `code_run`. Start it with the checkout's
+`code_scaffold`, `code_generate`, `code_run`, `code_search`, `code_symbols`,
+`code_git`. Start it with the checkout's
 interpreter:
 
 ```bash
