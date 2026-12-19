@@ -498,6 +498,28 @@ def check_notes_complete():
                    sorted(module_lines - note_lines))
 
 
+def check_match_notes_have_lines():
+    src = textwrap.dedent('''\
+        def pick(x):
+            match x:
+                case [a, b]:
+                    return a + b
+                case {"k": v} if v:
+                    return v
+                case _:
+                    return None
+        ''')
+    rep = explain.analyze_source(src, "match.py")
+    notes = rep["definitions"][0]["line_notes"]
+    check("match: a case note exists", len(notes) >= 3, True)
+    check("match: every note has a real line",
+          [(n["category"], n["line"]) for n in notes
+           if n["category"] == "match" and n["line"] <= 0], [])
+    check("match: case notes point at their patterns",
+          [n["line"] for n in notes
+           if n["category"] == "match" and n["depth"] > 0], [3, 5, 7])
+
+
 def check_shape():
     rep = report("class_hierarchy.py")
     check("shape: report keys", sorted(rep), sorted(
@@ -714,6 +736,7 @@ def main():
     check_paths()
     check_never_executes_or_leaks()
     check_notes_complete()
+    check_match_notes_have_lines()
     check_shape()
     check_outline()
     check_definition_explain()

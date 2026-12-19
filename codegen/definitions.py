@@ -672,7 +672,13 @@ def notes_for(node):
             text = "matches %s" % _pattern_text(s.pattern)
             if s.guard is not None:
                 text += " if %s" % describe_expr(s.guard)
-            notes.append(_note(s, depth, path, "match", text))
+            # match_case is not a statement and carries no lineno; anchor the
+            # note on its pattern and end it at the case body's last line.
+            note = _note(s.pattern, depth, path, "match", text)
+            if s.body:
+                note["end_line"] = getattr(s.body[-1], "end_lineno",
+                                           note["line"])
+            notes.append(note)
             continue
         category, text = describe_stmt(s)
         notes.append(_note(s, depth, path, category, text))
