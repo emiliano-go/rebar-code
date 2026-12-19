@@ -21,6 +21,13 @@ find out what it can generate for it, and where it stops.
 | `proc_test.py` | The process helper's contract, including the group-kill case |
 | `serve` | The executable launcher: resolves its own directory, prefers the checkout's `.venv`, puts its `bin/` on PATH, falls back to `python3` |
 | `setup.py` | Setup/smoke check: base checkout and pin, base tools, optional torch, checkpoint, retrieval index, model deps and lint engines; `--smoke` round-trips every MCP tool and discovers shapes |
+| `cli.py`, `rc` | The same tools as a command line: subcommands, `--json`, git modes (`--staged`, `--staged-diff`, `--changed`, `--diff`) and the exit-code contract hooks and CI read |
+| `cli_test.py` | The CLI contract: exit codes, JSON, the git modes, and the pre-commit hook end to end |
+| `http_server.py`, `serve-http` | MCP JSON-RPC over HTTP: loopback default, optional bearer token, Host/Origin allowlists, body cap, and `code_run` gated behind `--allow-exec` |
+| `http_server_test.py` | The HTTP transport and its guards |
+| `lsp.py`, `lsp` | The review as LSP diagnostics: publish on open/save, clear on close, read-only |
+| `lsp_test.py` | Framed JSON-RPC, diagnostics, shutdown/exit |
+| `hooks/pre-commit` | A ready-to-install git hook: blocks a finding, fails open when the checkout is absent |
 | `shapegen_bench.py` | The reproducible before/after measurement for the complex-slot and repair paths, with negative controls; needs no checkpoint |
 | `shapegen_test.py`, `shapegen_complex_test.py` | The recorded-baseline regression suite and the suite for the complex/repair additions |
 
@@ -42,6 +49,27 @@ as tools. Start it with `bash codegen/serve` (or `python3 codegen/server.py`).
 Every reply is a Markdown summary in `content` and the same fields in
 `structuredContent` with a `presentation` slice. A missing linter, torch or
 checkpoint is answered as `na` with the reason.
+
+## From a terminal, a hook or an editor
+
+`codegen/rc` is the command line over the same tools, and the surface the
+other integrations stand on:
+
+```bash
+codegen/rc status
+codegen/rc review path/to/file.py           # 0 clean, 1 findings, 3 unavailable
+codegen/rc review --staged                 # what a pre-commit hook reviews
+codegen/rc review --diff origin/main...HEAD
+codegen/rc outline path/to/file.py --json
+codegen/rc run --code 'print(1)'
+cp codegen/hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+```
+
+`codegen/lsp.py` serves the review as LSP diagnostics, so any editor gets
+them without an MCP client. `codegen/http_server.py` serves the same JSON-RPC
+over HTTP when a client cannot spawn a process; its defaults are the security
+design: loopback bind, optional bearer token, Host/Origin allowlists, and
+`code_run` off unless `--allow-exec`.
 | `definitions.py` | Rich definition extraction: every class and function (methods, nested ones, async) with signature, parameter kinds, annotations and defaults, return, docstring, decorators, bases, captures, recursion, complexity, patterns and line notes, from `ast` + `symtable` only |
 | `explain.py` | The reader-facing layer over it: `analyze_*`, `outline_*`, `review_*`, `explain_definition`, the optional model phrasing hook, and the CLI |
 | `explain_bench.py` | Before/after over the fixture corpus: the base `outline` handler vs this extractor, counts only |

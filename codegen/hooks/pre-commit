@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# rebar-code pre-commit hook: review the staged files before they commit.
+#
+# Install (from the repository the hook protects):
+#   cp /path/to/rebar-code/codegen/hooks/pre-commit .git/hooks/pre-commit
+#   chmod +x .git/hooks/pre-commit
+#
+# The checkout is found at REBAR_CODE_HOME, default ~/.local/share/rebar-code
+# (where dsh-rebar's scripts/rebar-code-setup.sh installs it).
+#
+# Exit 1 blocks the commit when review finds something. A missing checkout or
+# an unavailable engine warns and lets the commit through unless
+# REBAR_CODE_REQUIRE=1, so installing the hook cannot lock you out of your own
+# repository by accident.
+set -uo pipefail
+
+CHECKOUT="${REBAR_CODE_HOME:-$HOME/.local/share/rebar-code}"
+RC="$CHECKOUT/codegen/rc"
+if [[ ! -x "$RC" ]]; then
+  echo "rebar-code: no checkout at $CHECKOUT (set REBAR_CODE_HOME); skipping review" >&2
+  [[ "${REBAR_CODE_REQUIRE:-0}" == "1" ]] && exit 1
+  exit 0
+fi
+
+"$RC" review --staged
+code=$?
+case $code in
+  0) exit 0 ;;                       # clean, or nothing staged
+  1) exit 1 ;;                       # findings: block the commit
+  3) echo "rebar-code: review unavailable here; commit allowed (REBAR_CODE_REQUIRE=1 blocks)" >&2
+     [[ "${REBAR_CODE_REQUIRE:-0}" == "1" ]] && exit 1
+     exit 0 ;;
+  *) echo "rebar-code: review failed ($code); commit allowed (REBAR_CODE_REQUIRE=1 blocks)" >&2
+     [[ "${REBAR_CODE_REQUIRE:-0}" == "1" ]] && exit 1
+     exit 0 ;;
+esac

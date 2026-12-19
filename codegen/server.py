@@ -843,61 +843,72 @@ def send(payload):
     sys.stdout.flush()
 
 
-def reply(request_id, result):
-    send({"jsonrpc": "2.0", "id": request_id, "result": result})
+def dispatch(request):
+    """One JSON-RPC message in, the response object out.
 
-
-def fail(request_id, code, message):
-    send({"jsonrpc": "2.0", "id": request_id,
-          "error": {"code": code, "message": message}})
-
-
-def handle(request):
-    """One JSON-RPC message in, at most one response out."""
+    Returns None for a notification, which takes no answer. The stdio loop
+    and the HTTP transport both go through here, so the two surfaces cannot
+    disagree about what a tool call means.
+    """
     method = request.get("method")
     request_id = request.get("id")
     params = request.get("params") or {}
     if method == "initialize":
         requested = params.get("protocolVersion") or PROTOCOL_VERSION
-        reply(request_id, {"protocolVersion": requested,
+        return {"jsonrpc": "2.0", "id": request_id,
+                "result": {"protocolVersion": requested,
                            "capabilities": {"tools": {"listChanged": False}},
-                           "serverInfo": SERVER_INFO})
+                           "serverInfo": SERVER_INFO}}
     elif method in ("notifications/initialized", "initialized",
                     "notifications/cancelled"):
-        return  # notifications carry no id and take no answer
+        return None  # notifications carry no id and take no answer
     elif method == "ping":
-        reply(request_id, {})
+        return {"jsonrpc": "2.0", "id": request_id, "result": {}}
     elif method == "tools/list":
-        reply(request_id, {"tools": tool_specs()})
+        return {"jsonrpc": "2.0", "id": request_id,
+                "result": {"tools": tool_specs()}}
     elif method == "tools/call":
         name = params.get("name")
         handler = HANDLERS.get(name)
         if handler is None:
-            fail(request_id, -32602, "unknown tool %r" % name)
-            return
+            return {"jsonrpc": "2.0", "id": request_id,
+                    "error": {"code": -32602,
+                              "message": "unknown tool %r" % name}}
         try:
             payload = handler(params.get("arguments") or {})
         except KeyError as exc:
-            fail(request_id, -32602, "missing argument %s" % exc)
-            return
+            return {"jsonrpc": "2.0", "id": request_id,
+                    "error": {"code": -32602,
+                              "message": "missing argument %s" % exc}}
         except Exception as exc:  # a tool error is content, not a dead session
             log("%s failed: %s" % (name, traceback.format_exc().strip()))
-            reply(request_id, {"content": [{"type": "text",
-                                            "text": "%s failed: %s: %s" % (
-                                                name, type(exc).__name__, exc)}],
-                               "isError": True})
-            return
+            return {"jsonrpc": "2.0", "id": request_id,
+                    "result": {"content": [
+                        {"type": "text",
+                         "text": "%s failed: %s: %s" % (
+                             name, type(exc).__name__, exc)}],
+                        "isError": True}}
         # Every reply carries the slice a call row needs, computed once here so
         # the tools cannot disagree about what a verdict looks like.
         payload["presentation"] = presentation(payload)
         render = RENDERERS.get(name)
         text = (render(payload) if render is not None
                 else json.dumps(payload, indent=2, default=str))
-        reply(request_id, {"content": [{"type": "text", "text": text}],
-                           "structuredContent": payload})
-    else:
-        if request_id is not None:
-            fail(request_id, -32601, "unsupported method %r" % method)
+        return {"jsonrpc": "2.0", "id": request_id,
+                "result": {"content": [{"type": "text", "text": text}],
+                           "structuredContent": payload}}
+    if request_id is not None:
+        return {"jsonrpc": "2.0", "id": request_id,
+                "error": {"code": -32601,
+                          "message": "unsupported method %r" % method}}
+    return None
+
+
+def handle(request):
+    """One JSON-RPC message in, at most one response out."""
+    payload = dispatch(request)
+    if payload is not None:
+        send(payload)
 
 
 def main():

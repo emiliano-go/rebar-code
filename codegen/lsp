@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The review as LSP diagnostics, with this checkout's interpreter.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  PY="$ROOT/.venv/bin/python"
+  PATH="$(dirname "$PY"):$PATH"
+  export PATH
+elif command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+else
+  echo "rebar-code: no python3 found; install Python 3.10 or newer" >&2
+  exit 127
+fi
+
+exec "$PY" "$HERE/lsp.py" "$@"
