@@ -76,11 +76,17 @@ def check_output_cap():
                len(done["stdout"]))
     check_true("cap: the dropped bytes are counted",
                done["stdout_dropped"] > 900000, done["stdout_dropped"])
+    check("cap: captured plus dropped is the true total",
+          done["stdout_bytes"] + done["stdout_dropped"],
+          done["stdout_total_bytes"])
     done = proc.execute([sys.executable, "-c",
                          "import sys;sys.stderr.write('e' * 1000000)"], 20,
                         err_cap=1024)
     check_true("cap: stderr is bounded", len(done["stderr"]) <= 1024,
                len(done["stderr"]))
+    check("cap: stderr total is the true count",
+          done["stderr_bytes"] + done["stderr_dropped"],
+          done["stderr_total_bytes"])
 
 
 def check_timeout():

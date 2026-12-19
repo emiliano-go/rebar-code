@@ -14,14 +14,23 @@ The contract is a dict, because a tool reply is data:
     timed_out   whether the deadline (not the program) ended the run
     stdout      decoded output, capped
     stderr      decoded diagnostics, capped
+    phase       compile or run for the last stage that ran
+    stages      the stages that ran, in order
     isolation   what actually confined the run, per dimension
     limits      the caps that were applied
     reason      a short refusal reason when status is refused, else ""
 
+Languages are a table, not an if-chain: interpreted snippets run directly and
+compiled ones run their compile stage then their run stage under one deadline.
+Runtimes that reserve address space at startup (node, the JVM, Go, Rust) carry
+a measured memory floor and refuse a cap below it with the floor named.
+
 Isolation is reported, never assumed: bubblewrap is used when present, a
 plain network namespace when it is not (if unshare works), and otherwise only
-rlimits plus the workspace cwd. A caller can read ``isolation`` to know which
-of those happened rather than trusting a policy flag.
+rlimits plus the workspace cwd. The last case cannot block the network, and
+``isolation`` says so rather than calling it blocked. A caller can read
+``isolation`` to know which of those happened rather than trusting a policy
+flag.
 
 Two rules keep a run honest:
 
@@ -50,7 +59,11 @@ from proc import execute
 
 DEFAULT_TIMEOUT_S = 10.0
 MAX_TIMEOUT_S = 120.0
-DEFAULT_MEMORY_MB = 512
+#: Modern language runtimes reserve address space before they run a line:
+#: node and the JVM need 2 GiB of RLIMIT_AS just to start, and Go needs 1 GiB.
+#: The default is the smallest round cap that lets every supported runtime
+#: start, still bounded by MAX_MEMORY_MB.
+DEFAULT_MEMORY_MB = 2048
 MAX_MEMORY_MB = 4096
 DEFAULT_OUTPUT_KB = 64
 MAX_OUTPUT_KB = 1024
@@ -64,12 +77,33 @@ MAX_FILES_BYTES = 8388608
 #: second wall, so this is a ceiling on the burst rather than the only defense.
 PROCESS_LIMIT = 512
 
-# Node reserves several gigabytes of virtual address space for its heap cage
-# before it runs a line, so RLIMIT_AS below this floor kills the interpreter
-# at startup instead of limiting the program.
-NODE_MIN_MEMORY_MB = 2048
+LANGUAGES = ("python", "bash", "sh", "node", "bun", "ruby", "perl", "lua",
+             "php", "typescript", "go", "rust", "c", "cpp", "java", "sql",
+             "command")
 
-LANGUAGES = ("python", "bash", "sh", "node", "command")
+#: Accepted spellings that mean an existing language. The canonical name is
+#: what the reply and the schema use, but a caller saying "javascript" should
+#: not be told the language does not exist.
+LANGUAGE_ALIASES = {
+    "javascript": "node", "js": "node", "python3": "python", "py": "python",
+    "shell": "bash", "bash.sh": "bash",
+}
+
+#: Runtimes that reserve address space before they run a line. RLIMIT_AS is
+#: counted in virtual bytes, so a low cap kills the runtime at startup with a
+#: misleading native error instead of limiting the program.  These are the
+#: measured floors for a trivial program on this host.
+RUNTIME_MIN_MEMORY_MB = {
+    "node": 2048, "typescript": 2048, "go": 1024, "rust": 2048, "java": 2048,
+}
+
+#: The same floors for an explicit command, keyed by the executable's name.
+COMMAND_MIN_MEMORY_MB = {
+    "node": 2048, "npm": 2048, "npx": 2048, "go": 1024, "rustc": 2048,
+    "cargo": 2048, "java": 2048, "javac": 2048,
+}
+
+SANDBOX_MODES = ("auto", "bwrap", "unshare", "rlimit")
 
 #: The executable this checkout's interpreter and file layout provide.
 _SYSTEM_PATHS = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
@@ -90,6 +124,56 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 MAX_CONCURRENCY = max(1, min(4, os.cpu_count() or 1))
 _SLOTS = threading.BoundedSemaphore(MAX_CONCURRENCY)
 
+#: How each snippet language is turned into one or more commands. A stage is
+#: ``(phase, argv template)``; ``{name}`` slots are filled from the resolved
+#: binaries and the workspace paths. Compilation is a stage, not a separate
+#: API, so the same deadline and sandbox cover "compile then run".
+_RUNTIME = {
+    "python": {"ext": ".py", "bins": ("python",),
+               "stages": (("run", ("{python}", "-s", "-B", "{src}")),)},
+    "bash": {"ext": ".sh", "bins": ("bash",),
+             "stages": (("run", ("{bash}", "--noprofile", "--norc",
+                                 "{src}")),)},
+    "sh": {"ext": ".sh", "bins": ("sh",),
+           "stages": (("run", ("{sh}", "{src}")),)},
+    "node": {"ext": ".js", "bins": ("node",),
+             "stages": (("run", ("{node}", "{src}")),)},
+    "bun": {"ext": ".js", "bins": ("bun",),
+            "stages": (("run", ("{bun}", "{src}")),)},
+    "ruby": {"ext": ".rb", "bins": ("ruby",),
+             "stages": (("run", ("{ruby}", "{src}")),)},
+    "perl": {"ext": ".pl", "bins": ("perl",),
+             "stages": (("run", ("{perl}", "{src}")),)},
+    "lua": {"ext": ".lua", "bins": ("lua",),
+            "stages": (("run", ("{lua}", "{src}")),)},
+    "php": {"ext": ".php", "bins": ("php",),
+            "stages": (("run", ("{php}", "{src}")),)},
+    "typescript": {
+        "ext": ".ts", "bins": ("esbuild", "node"),
+        "stages": (("compile", ("{esbuild}", "{src}", "--format=cjs",
+                                "--outfile={out_js}")),
+                   ("run", ("{node}", "{out_js}")))},
+    "go": {"ext": ".go", "bins": ("go",), "env": {"GO111MODULE": "off"},
+           "stages": (("run", ("{go}", "run", "{src}")),)},
+    "rust": {"ext": ".rs", "bins": ("rustc",),
+             "stages": (("compile", ("{rustc}", "--edition", "2021", "-o",
+                                     "{bin}", "{src}")),
+                        ("run", ("{bin}",)))},
+    "c": {"ext": ".c", "bins": ("gcc",),
+          "stages": (("compile", ("{gcc}", "-O0", "-o", "{bin}", "{src}",
+                                  "-lm")),
+                     ("run", ("{bin}",)))},
+    "cpp": {"ext": ".cpp", "bins": ("g++",),
+            "stages": (("compile", ("{g++}", "-O0", "-o", "{bin}", "{src}")),
+                       ("run", ("{bin}",)))},
+    "java": {"ext": ".java", "name": "{type}.java", "bins": ("javac", "java"),
+             "stages": (("compile", ("{javac}", "-d", "{dir}", "{src}")),
+                        ("run", ("{java}", "-cp", "{dir}", "{type}")))},
+    "sql": {"ext": ".sql", "bins": ("sqlite3",),
+            "stages": (("run", ("{sqlite3}", "-bail", ":memory:")),),
+            "stdin": ".read {src}\n"},
+}
+
 
 def _tmp_root(workspace_root=None):
     return (workspace_root or os.environ.get("REBAR_RUN_TMP")
@@ -104,6 +188,21 @@ def _clamp(value, low, high):
     if math.isnan(value) or math.isinf(value):
         return low
     return max(low, min(high, value))
+
+
+def _canonical_language(language):
+    if not isinstance(language, str):
+        return language
+    name = language.strip().lower()
+    return LANGUAGE_ALIASES.get(name, name)
+
+
+def _inside(root, path):
+    """True when path is root or below it, on any platform."""
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # different drives on Windows
+        return False
 
 
 def _refused(reason, detail="", **extra):
@@ -233,6 +332,17 @@ def _mount_prefixes(argv, language):
 
     A checkout's venv or a mise-installed node lives under /home; only its own
     prefix is exposed, never the home directory around it."""
+    def prefix_of(found):
+        parent = os.path.dirname(os.path.realpath(found))
+        if os.path.basename(parent) in ("bin", "sbin", "Scripts"):
+            prefix = os.path.dirname(parent)
+        else:
+            prefix = parent
+        home = os.path.realpath(os.path.expanduser("~"))
+        if not prefix or prefix == os.sep or prefix == home:
+            return parent
+        return os.path.abspath(prefix)
+
     wanted = set()
     # Every argument that names a real executable matters, not just argv[0]:
     # the command is wrapped in prlimit, so the interpreter is further along.
@@ -244,10 +354,16 @@ def _mount_prefixes(argv, language):
         else:
             found = shutil.which(exe) or ""
         if found and os.access(found, os.X_OK):
-            wanted.add(os.path.dirname(os.path.realpath(found)))
-    if language == "python":
-        wanted.add(sys.prefix)
-        wanted.add(sys.base_prefix)
+            # Mount the path the caller named as well as its real prefix: a
+            # version manager's `latest/bin/node` is a symlink outside the
+            # real install root, and the argv still names the symlink.
+            wanted.add(os.path.dirname(os.path.abspath(found)))
+            wanted.add(prefix_of(found))
+    # PATH always starts with this interpreter's own bin, so its prefix has to
+    # exist for a command like `bash -c pytest` to resolve the same tools the
+    # caller sees. It is mounted read-only, like every other prefix here.
+    wanted.add(sys.prefix)
+    wanted.add(sys.base_prefix)
     covered = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64",
                "/libx32", "/proc", "/dev", "/tmp")
     keep = []
@@ -266,13 +382,38 @@ def _mount_prefixes(argv, language):
     return args
 
 
+def _sandbox_mode():
+    return (os.environ.get("REBAR_RUN_SANDBOX", "auto") or "auto").strip().lower()
+
+
+def _sandbox_denial(mode, network):
+    """(reason, detail) when an explicitly requested engine cannot be used."""
+    if mode not in SANDBOX_MODES:
+        return ("bad-sandbox-mode",
+                "REBAR_RUN_SANDBOX must be one of %s"
+                % ", ".join(SANDBOX_MODES))
+    if mode == "bwrap" and not shutil.which("bwrap"):
+        return "sandbox-unavailable", "bubblewrap (bwrap) is not installed"
+    if mode == "unshare":
+        if not shutil.which("unshare"):
+            return "sandbox-unavailable", "unshare is not installed"
+        if network:
+            return ("sandbox-unavailable",
+                    "unshare mode cannot share the host network")
+    return "", ""
+
+
 def sandbox_argv(workspace, argv, language, network):
     """Wrap a command in the strongest confinement this host can provide.
 
     Returns ``(argv, isolation)``. The isolation dict names the engine and
     what each dimension got, so a caller never has to infer from a flag
     whether the network was actually unshared."""
-    mode = os.environ.get("REBAR_RUN_SANDBOX", "auto")
+    mode = _sandbox_mode()
+    if mode not in SANDBOX_MODES:
+        return argv, {"engine": "none", "requested": mode,
+                      "filesystem": "none", "network": "unavailable",
+                      "pids": "shared", "error": "bad-sandbox-mode"}
     bwrap = shutil.which("bwrap")
     if mode in ("auto", "bwrap") and bwrap:
         cmd = [bwrap, "--die-with-parent", "--unshare-pid",
@@ -285,18 +426,28 @@ def sandbox_argv(workspace, argv, language, network):
                 "--bind", workspace, workspace, "--chdir", workspace, "--"]
         return cmd + argv, {
             "engine": "bwrap",
+            "requested": mode,
             "filesystem": "workspace-writable, host read-only",
             "network": "allowed" if network else "blocked",
             "pids": "namespace",
         }
+    if mode == "bwrap":
+        return argv, {"engine": "none", "requested": mode,
+                      "filesystem": "none", "network": "unavailable",
+                      "pids": "shared", "error": "bwrap-unavailable"}
     unshare = shutil.which("unshare")
     if mode in ("auto", "unshare") and unshare and not network:
         return ([unshare, "--user", "--map-root-user", "--net", "--"] + argv,
-                {"engine": "unshare", "filesystem": "none (cwd only)",
+                {"engine": "unshare", "requested": mode,
+                 "filesystem": "none (cwd only)",
                  "network": "blocked", "pids": "shared"})
-    return argv, {"engine": "rlimit", "filesystem": "none (cwd only)",
-                  "network": "blocked" if not network else "unavailable",
-                  "pids": "shared"}
+    if mode == "unshare":
+        return argv, {"engine": "none", "requested": mode,
+                      "filesystem": "none", "network": "unavailable",
+                      "pids": "shared", "error": "unshare-unavailable"}
+    return argv, {"engine": "rlimit", "requested": mode,
+                  "filesystem": "none (cwd only)",
+                  "network": "unavailable", "pids": "shared"}
 
 
 def _limit_prefix(timeout_s, memory_mb, disk_mb):
@@ -323,27 +474,144 @@ def _limit_prefix(timeout_s, memory_mb, disk_mb):
 
 # --- the run ----------------------------------------------------------------
 
-def _snippet_argv(language, script):
-    if language == "python":
-        return [sys.executable, "-s", "-B", script]
-    if language == "bash":
-        return ["/bin/bash", "--noprofile", "--norc", script]
-    if language == "sh":
-        return ["/bin/sh", script]
-    if language == "node":
-        node = shutil.which("node")
-        if not node:
-            return None
-        # A version manager's `latest` is a symlink; the mount prefix is the
-        # real install, so exec the real path rather than the link name that
-        # does not exist inside the sandbox.
-        return [os.path.realpath(node), script]
-    return None
+def _which(name):
+    if name == "python":
+        return sys.executable if os.path.exists(sys.executable) else ""
+    return shutil.which(name) or ""
 
 
-def _script_name(language):
-    return {"python": "main.py", "bash": "main.sh", "sh": "main.sh",
-            "node": "main.js"}.get(language)
+def _runtime_bins(spec):
+    """Resolve a runtime's executables once, and name the ones missing."""
+    bins, missing = {}, []
+    for name in spec.get("bins", ()):
+        found = _which(name)
+        if found:
+            # A version manager's `latest` is a symlink; the mount prefix is
+            # the real install, so exec the real path.
+            bins[name] = os.path.realpath(found)
+        else:
+            missing.append(name)
+    return bins, missing
+
+
+def _java_type(code):
+    m = re.search(r"\bpublic\s+(?:final\s+|abstract\s+)?"
+                  r"(?:class|interface|enum|record)\s+(\w+)", code)
+    if m:
+        return m.group(1)
+    m = re.search(r"\b(?:class|interface|enum|record)\s+(\w+)", code)
+    return m.group(1) if m else "Main"
+
+
+def _jvm_opts(memory_mb):
+    """Bounded JVM options: the JVM reserves far more address space than it uses.
+
+    Without explicit heap/metaspace/code-cache bounds, ``java`` cannot start
+    under any RLIMIT_AS this runner allows. These are the measured values that
+    fit a 2048 MiB cap while leaving the program a real 512 MiB heap.
+    """
+    heap = max(64, min(512, int(memory_mb) // 4))
+    metaspace = max(32, min(128, int(memory_mb) // 16))
+    return ["-Xmx%dm" % heap, "-Xms16m",
+            "-XX:MaxMetaspaceSize=%dm" % metaspace,
+            "-XX:ReservedCodeCacheSize=64m", "-Xss1m",
+            "-XX:+UseSerialGC"]
+
+
+def _jvm_command(argv, memory_mb):
+    """Add bounded JVM options to a direct java/javac command."""
+    if not argv:
+        return argv, []
+    base = os.path.basename(argv[0]).lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    if base not in ("java", "javac"):
+        return argv, []
+    opts = _jvm_opts(memory_mb)
+    if base == "javac":
+        return [argv[0]] + ["-J" + one for one in opts] + list(argv[1:]), opts
+    return [argv[0]] + opts + list(argv[1:]), opts
+
+
+def _memory_floor(language, argv=None):
+    """(MiB, short name) a runtime needs before it can even start."""
+    if language == "command":
+        if not argv:
+            return 0, ""
+        base = os.path.basename(argv[0]).lower()
+        if base.endswith(".exe"):
+            base = base[:-4]
+        return COMMAND_MIN_MEMORY_MB.get(base, 0), base
+    return RUNTIME_MIN_MEMORY_MB.get(language, 0), language
+
+
+def _memory_refusal(memory_mb, floor, name):
+    reason = ("memory-too-low-for-node" if name == "node"
+              else "memory-too-low-for-%s" % (name or "runtime"))
+    return _refused(
+        reason,
+        "%s reserves address space at startup; memory_mb must be at least "
+        "%d (got %d)" % (name or "runtime", floor, memory_mb),
+        limits={"memory_mb": memory_mb, "min_memory_mb": floor})
+
+
+def _script_name(language, code=""):
+    spec = _RUNTIME.get(language)
+    if not spec:
+        return None
+    return spec.get("name", "main{ext}").format(
+        ext=spec["ext"], type=_java_type(code))
+
+
+def _fill(template, values):
+    return [part.format(**values) if "{" in part else part
+            for part in template]
+
+
+def _snippet_plan(language, script, code, memory_mb):
+    """(stages, reason) for a snippet; a stage is a phase plus an argv."""
+    spec = _RUNTIME.get(language)
+    if spec is None:
+        return None, "no runner for %s" % language
+    bins, missing = _runtime_bins(spec)
+    if missing:
+        return None, "missing: " + ", ".join(missing)
+    place = {"src": script, "dir": ".", "bin": "./prog", "out_js": "out.js",
+             "type": _java_type(code)}
+    place.update(bins)
+    stages = []
+    for phase, template in spec["stages"]:
+        argv = _fill(template, place)
+        if language == "java":
+            opts = _jvm_opts(memory_mb)
+            if phase == "compile":
+                argv = [argv[0]] + ["-J" + one for one in opts] + argv[1:]
+            else:
+                argv = [argv[0]] + opts + argv[1:]
+        stage = {"phase": phase, "argv": argv}
+        if phase == "run":
+            stage["stdin"] = "user"
+            if spec.get("stdin"):
+                stage["stdin_text"] = spec["stdin"].format(src=script)
+        stages.append(stage)
+    return stages, ""
+
+
+def runtime_info():
+    """What can run here, without starting anything."""
+    out = {}
+    for language in LANGUAGES:
+        if language == "command":
+            continue
+        spec = _RUNTIME[language]
+        bins, missing = _runtime_bins(spec)
+        out[language] = {
+            "available": not missing,
+            "bins": bins,
+            "missing": missing,
+            "min_memory_mb": RUNTIME_MIN_MEMORY_MB.get(language, 0),
+        }
+    return out
 
 
 def _dependency_setup(workspace, env, deps, network, timeout_s, language):
@@ -357,41 +625,150 @@ def _dependency_setup(workspace, env, deps, network, timeout_s, language):
         return [], "", ""
     if language != "python":
         return [], "unsupported", "dependencies are only handled for python"
-    paths = []
-    remote = []
+    paths, remote, local_flags = [], [], []
     for dep in deps:
         if not isinstance(dep, str) or not dep.strip():
             continue
-        if dep.startswith(".") or dep.startswith("/"):
-            target = os.path.realpath(os.path.join(workspace, dep))
-            if os.path.commonpath([workspace, target]) != workspace:
+        value = dep.strip()
+        # A dependency is data for pip, never another pip option.
+        if value.startswith("-") or any(ch in value for ch in "\r\n\0"):
+            return [], "bad-dependency", \
+                "dependency must be a package spec or a workspace path: %r" % dep
+        if value.startswith(".") or value.startswith("/"):
+            target = os.path.realpath(os.path.join(workspace, value))
+            if not _inside(workspace, target):
                 return [], "outside-workspace", \
                     "local dependency escapes the workspace: %r" % dep
             if not os.path.exists(target):
                 return [], "missing", "local dependency not found: %r" % dep
-            paths.append(target)
+            if os.path.isdir(target):
+                paths.append(target)
+            else:
+                # A wheel/sdist in the workspace is installed offline.
+                remote.append(target)
+                local_flags.append(True)
         else:
-            remote.append(dep)
+            remote.append(value)
+            local_flags.append(False)
     if not remote:
         return paths, "", ""
-    if not network:
+    all_local = all(local_flags)
+    if not network and not all_local:
         return [], "needs-network", \
             ("%d package(s) would be fetched; pass network=True to allow it"
-             % len(remote))
+             % sum(1 for flag in local_flags if not flag))
     deps_dir = os.path.join(workspace, ".deps")
     os.makedirs(deps_dir, exist_ok=True)
     install = [sys.executable, "-m", "pip", "install", "--target", deps_dir,
-               "--no-input", "--disable-pip-version-check"] + remote
+               "--no-input", "--disable-pip-version-check",
+               "--no-warn-script-location"]
+    if all_local:
+        install += ["--no-index"]
+    install += ["--"] + remote
     limited, _limits = _limit_prefix(min(timeout_s, 60), DEFAULT_MEMORY_MB,
                                      DEFAULT_DISK_MB)
     full, _iso = sandbox_argv(workspace, limited + install, "python", network)
+    if _iso.get("error"):
+        return [], "sandbox-unavailable", _iso["error"]
+    install_env = dict(env)
+    install_env["PIP_NO_INPUT"] = "1"
     done = execute(full, min(timeout_s, 60),
                    DEFAULT_OUTPUT_KB * 1024, DEFAULT_OUTPUT_KB * 1024,
-                   cwd=workspace, env=env)
+                   cwd=workspace, env=install_env)
     if done["exit_code"] != 0:
         return [], "install-failed", (done["stderr"] or done["stdout"])[-2000:]
     paths.append(deps_dir)
     return paths, "", ""
+
+
+def _merge_text(parts, key, cap):
+    """Join one stream across stages, keeping the byte cap and the true total."""
+    text = "".join(part.get(key, "") for part in parts)
+    raw = text.encode("utf-8")
+    captured = sum(part.get(key + "_bytes", 0) for part in parts)
+    if len(raw) > cap:
+        text = raw[:cap].decode("utf-8", "replace")
+        captured = min(captured, cap)
+    total = sum(part.get(key + "_total_bytes", 0) for part in parts)
+    dropped = sum(part.get(key + "_dropped", 0) for part in parts)
+    if len(raw) > cap:
+        dropped += len(raw) - cap
+    return text, dropped, total, captured
+
+
+def _run_stages(workspace, stages, deadline, output_kb, stdin_path, env,
+                language, network, memory_mb, disk_mb, started):
+    """Run compile/run stages under one deadline and one sandbox policy."""
+    cap = output_kb * 1024
+    parts, attempted = [], []
+    isolation, limits, phase = {}, {}, "none"
+    timed_out = False
+    for stage in stages:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        exe = stage["argv"][0] if stage.get("argv") else ""
+        if isinstance(exe, str) and (
+                os.sep in exe or (os.altsep and os.altsep in exe)):
+            probe = exe if os.path.isabs(exe) else os.path.join(workspace, exe)
+            if not os.path.isfile(probe) or not os.access(probe, os.X_OK):
+                return None, {"engine": "", "error": "exec-failed",
+                              "detail": "cannot execute %r" % exe}
+        limited, limits = _limit_prefix(remaining, memory_mb, disk_mb)
+        full, isolation = sandbox_argv(workspace, limited + stage["argv"],
+                                       language, network)
+        if isolation.get("error"):
+            return None, isolation
+        feed = None
+        if stage.get("stdin") == "user":
+            feed = stdin_path
+        if stage.get("stdin_text") is not None:
+            feed = stage["stdin_text"].encode("utf-8")
+        try:
+            done = execute(full, remaining, cap, cap, stdin=feed,
+                           cwd=workspace, env=env)
+        except OSError as exc:
+            return None, {"engine": isolation.get("engine", ""),
+                          "error": "exec-failed",
+                          "detail": str(exc)[:300]}
+        if done["exit_code"] == 127 and done["stderr"].startswith(
+                ("prlimit: failed to execute", "bwrap: execvp",
+                 "unshare: failed to execute")):
+            return None, {"engine": isolation.get("engine", ""),
+                          "error": "exec-failed",
+                          "detail": done["stderr"].strip()[:300]}
+        done["phase"] = stage["phase"]
+        parts.append(done)
+        attempted.append(stage["phase"])
+        phase = stage["phase"]
+        if done["timed_out"] or done["exit_code"] != 0:
+            break
+    last = parts[-1] if parts else {
+        "exit_code": None, "signal": "", "timed_out": True,
+    }
+    timed_out = timed_out or any(part["timed_out"] for part in parts)
+    out, out_dropped, out_total, out_bytes = _merge_text(parts, "stdout", cap)
+    err, err_dropped, err_total, err_bytes = _merge_text(parts, "stderr", cap)
+    limits = dict(limits)
+    limits["stages"] = len(attempted)
+    return {
+        "exit_code": last.get("exit_code"),
+        "signal": last.get("signal", ""),
+        "timed_out": timed_out,
+        "stdout": out, "stderr": err,
+        "stdout_bytes": out_bytes,
+        "stderr_bytes": err_bytes,
+        "stdout_total_bytes": out_total,
+        "stderr_total_bytes": err_total,
+        "stdout_dropped": out_dropped,
+        "stderr_dropped": err_dropped,
+        "duration_ms": int((time.monotonic() - started) * 1000),
+        "phase": phase,
+        "stages": attempted,
+        "isolation": isolation,
+        "limits": limits,
+    }, None
 
 
 def run(code="", language="python", command=None, files=None, stdin=None,
@@ -421,6 +798,8 @@ def run(code="", language="python", command=None, files=None, stdin=None,
 def _run(code, language, command, files, stdin, timeout_s, memory_mb,
          output_kb, disk_mb, network, shell, env, deps, keep_workspace,
          workspace_root):
+    started = time.monotonic()
+    language = _canonical_language(language)
     if language not in LANGUAGES:
         return _refused("unknown-language",
                         "language must be one of %s" % (", ".join(LANGUAGES),))
@@ -428,10 +807,10 @@ def _run(code, language, command, files, stdin, timeout_s, memory_mb,
     memory_mb = int(_clamp(memory_mb, 32, MAX_MEMORY_MB))
     output_kb = int(_clamp(output_kb, 1, MAX_OUTPUT_KB))
     disk_mb = int(_clamp(disk_mb, 1, MAX_DISK_MB))
-    if language == "node" and memory_mb < NODE_MIN_MEMORY_MB:
-        return _refused("memory-too-low-for-node",
-                        "node reserves its heap cage at startup; memory_mb "
-                        "must be at least %d" % NODE_MIN_MEMORY_MB)
+    mode = _sandbox_mode()
+    reason, detail = _sandbox_denial(mode, bool(network))
+    if reason:
+        return _refused(reason, detail, isolation={"requested": mode})
     if command is not None:
         if isinstance(command, str):
             if not shell:
@@ -446,13 +825,23 @@ def _run(code, language, command, files, stdin, timeout_s, memory_mb,
         else:
             return _refused("bad-command",
                             "command must be a non-empty list of strings")
+        floor, floor_name = _memory_floor("command", argv)
+        if memory_mb < floor:
+            return _memory_refusal(memory_mb, floor, floor_name)
+        argv, jvm_opts = _jvm_command(argv, memory_mb)
+        stages = [{"phase": "run", "argv": argv, "stdin": "user"}]
+        script = None
     else:
         if not isinstance(code, str) or not code.strip():
             return _refused("empty-code", "code is empty")
-        if _snippet_argv(language, "x") is None:
-            return _refused("missing-interpreter",
-                            "%s is not installed on this host" % language)
-        argv = None
+        floor, floor_name = _memory_floor(language)
+        if memory_mb < floor:
+            return _memory_refusal(memory_mb, floor, floor_name)
+        script = _script_name(language, code)
+        stages, why = _snippet_plan(language, script, code, memory_mb)
+        if stages is None:
+            return _refused("missing-interpreter", why)
+        jvm_opts = _jvm_opts(memory_mb) if language == "java" else []
 
     root = _tmp_root(workspace_root)
     os.makedirs(root, exist_ok=True)
@@ -465,14 +854,16 @@ def _run(code, language, command, files, stdin, timeout_s, memory_mb,
         for sub in ("home", "tmp"):
             os.makedirs(os.path.join(workspace, sub), exist_ok=True)
         child = child_env(workspace, env)
-        if argv is None:
-            name = _script_name(language)
-            with open(os.path.join(workspace, name), "w",
+        if script is not None:
+            spec = _RUNTIME.get(language) or {}
+            child.update(spec.get("env") or {})
+            with open(os.path.join(workspace, script), "w",
                       encoding="utf-8") as fh:
                 fh.write(code)
-            argv = _snippet_argv(language, name)
+        deadline = started + timeout_s
+        remaining = deadline - time.monotonic()
         dep_paths, dep_reason, dep_detail = _dependency_setup(
-            workspace, child, deps, network, timeout_s, language)
+            workspace, child, deps, network, max(0.2, remaining), language)
         if dep_reason:
             return _refused(dep_reason, dep_detail)
         if dep_paths:
@@ -487,11 +878,18 @@ def _run(code, language, command, files, stdin, timeout_s, memory_mb,
             stdin_path = os.path.join(workspace, ".stdin")
             with open(stdin_path, "wb") as fh:
                 fh.write(data)
-        limited, limits = _limit_prefix(timeout_s, memory_mb, disk_mb)
-        full, isolation = sandbox_argv(workspace, limited + argv, language,
-                                       network)
-        done = execute(full, timeout_s, output_kb * 1024, output_kb * 1024,
-                       stdin=stdin_path, cwd=workspace, env=child)
+        done, sandbox_error = _run_stages(
+            workspace, stages, deadline, output_kb, stdin_path, child,
+            language, bool(network), memory_mb, disk_mb, started)
+        if done is None:
+            if (sandbox_error or {}).get("error") == "exec-failed":
+                return _refused("exec-failed",
+                                (sandbox_error or {}).get("detail", ""),
+                                isolation=sandbox_error)
+            return _refused("sandbox-unavailable",
+                            "the sandbox could not start",
+                            isolation=sandbox_error)
+        isolation = done["isolation"]
         if done["timed_out"]:
             status = "timeout"
         elif done["exit_code"] == 0:
@@ -499,9 +897,15 @@ def _run(code, language, command, files, stdin, timeout_s, memory_mb,
         else:
             status = "error"
         detail = ""
-        if isolation["engine"] == "bwrap" and done["exit_code"] not in (0, 1) \
-                and done["stderr"].startswith("bwrap:"):
+        engine = isolation.get("engine", "")
+        if done["exit_code"] != 0 and (
+                (engine == "bwrap" and done["stderr"].startswith("bwrap:"))
+                or (engine == "unshare"
+                    and done["stderr"].startswith("unshare:"))):
             status, detail = "refused", "the sandbox could not start"
+        limits = dict(done["limits"])
+        if jvm_opts:
+            limits["jvm_opts"] = jvm_opts
         return {
             "status": status,
             "reason": "",
@@ -518,6 +922,10 @@ def _run(code, language, command, files, stdin, timeout_s, memory_mb,
             "stderr_truncated": done["stderr_dropped"] > 0,
             "stdout_dropped": done["stdout_dropped"],
             "stderr_dropped": done["stderr_dropped"],
+            "stdout_total_bytes": done["stdout_total_bytes"],
+            "stderr_total_bytes": done["stderr_total_bytes"],
+            "phase": done["phase"],
+            "stages": done["stages"],
             "duration_ms": done["duration_ms"],
             "isolation": isolation,
             "limits": limits,

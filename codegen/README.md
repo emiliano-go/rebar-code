@@ -14,10 +14,10 @@ find out what it can generate for it, and where it stops.
 | `codeinspect.py` | Grounded repository inspection behind the MCP tools: AST facts and a bounded call-site scan, plus the base's review/outline/scaffold wrapped over disk targets |
 | `server.py` | The MCP stdio server: `code_status`, `code_review`, `code_outline`, `code_explain`, `code_scaffold`, `code_generate`, `code_run` as newline-delimited JSON-RPC |
 | `server_test.py` | The MCP contract test: handshake, seven tools with schemas, one round trip per tool, and JSON-RPC errors |
-| `runner.py` | The code sandbox: disposable workspace, clean environment, `prlimit` caps and bounded capture, bubblewrap mount/pid/network namespaces when the host has them, policy refusals for shell strings and unallowed network/deps |
-| `runner_test.py` | The sandbox's adversarial cases: infinite loop, fork bomb, huge output, writes outside, symlinks, network, stdin, signals, injection, malformed code, env, deps, cleanup, concurrency |
+| `runner.py` | The code sandbox: disposable workspace, clean environment, `prlimit` caps and bounded capture, bubblewrap mount/pid/network namespaces when the host has them, staged compile/run for compiled snippets, a runtime table with measured memory floors, and policy refusals for shell strings and unallowed network/deps |
+| `runner_test.py` | The sandbox's adversarial cases plus runtime coverage: infinite loop, fork bomb, huge output, writes outside, symlinks, network, stdin, signals, injection, malformed code, env, deps, every available language, the pytest/unittest/node/go/cargo/shell/SQL test commands, sandbox policy, toolchain mounts, cleanup, concurrency |
 | `runner_bench.py` | Reproducible latency, cap and RSS measurements for the sandbox |
-| `proc.py` | Bounded process execution: output caps without deadlock, a deadline that kills the whole process group, and signal/exit-code records |
+| `proc.py` | Bounded process execution: portable reader threads, output caps without deadlock, a deadline that kills the whole process tree, and signal/exit-code and true-total byte records |
 | `proc_test.py` | The process helper's contract, including the group-kill case |
 | `serve` | The executable launcher: resolves its own directory, prefers the checkout's `.venv`, puts its `bin/` on PATH, falls back to `python3` |
 | `setup.py` | Setup/smoke check: base checkout and pin, base tools, optional torch, checkpoint, retrieval index, model deps and lint engines; `--smoke` round-trips every MCP tool and discovers shapes |
