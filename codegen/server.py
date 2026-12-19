@@ -89,6 +89,7 @@ OUTPUT_SCHEMAS = {
             "tools": {"type": "object"},
             "torch": {"type": "string"},
             "lint": {"type": "object"},
+            "runtimes": {"type": "object"},
             "presentation": {"type": "object"},
         },
     },
@@ -206,10 +207,14 @@ OUTPUT_SCHEMAS = {
             "stderr": {"type": "string"},
             "stdout_bytes": {"type": "number"},
             "stderr_bytes": {"type": "number"},
+            "stdout_total_bytes": {"type": "number"},
+            "stderr_total_bytes": {"type": "number"},
             "stdout_truncated": {"type": "boolean"},
             "stderr_truncated": {"type": "boolean"},
             "stdout_dropped": {"type": "number"},
             "stderr_dropped": {"type": "number"},
+            "phase": {"type": "string"},
+            "stages": {"type": "array", "items": {"type": "string"}},
             "duration_ms": {"type": "number"},
             "isolation": {"type": "object"},
             "limits": {"type": "object"},
@@ -368,16 +373,25 @@ def tool_specs():
             "description": (
                 "Run a snippet, a test or a build in a disposable workspace "
                 "under TMPDIR and return its exit code, stdout and stderr. "
-                "The run gets a clean environment, kernel limits (wall clock, "
-                "address space, file size, processes, open files) and, when "
-                "bubblewrap is installed, a mount namespace where only the "
-                "workspace is writable, /tmp is private and the network is "
-                "unshared unless network=true. command is exec'd as a list; "
-                "a command string requires shell=true. files are written "
-                "into the workspace first (relative paths only). deps are "
-                "python dependencies: a local tree inside the workspace goes "
-                "on PYTHONPATH, a package name is installed only when the "
-                "network is allowed."),
+                "Snippet languages: python, bash, sh, node, bun, ruby, perl, "
+                "lua, php, typescript, go, rust, c, cpp, java and sql; "
+                "compiled languages run their compile and run stages under "
+                "one deadline. The run gets a clean environment, kernel "
+                "limits (wall clock, address space, file size, processes, "
+                "open files) and, when bubblewrap is installed, a mount "
+                "namespace where only the workspace is writable, /tmp is "
+                "private and the network is unshared unless network=true. "
+                "Runtimes that reserve address space (node, typescript, go, "
+                "rust, java) refuse a memory_mb below their measured floor; "
+                "java/javac commands receive bounded JVM options. command is "
+                "exec'd as a list; a command string requires shell=true. "
+                "files are written into the workspace first (relative paths "
+                "only). deps are python dependencies: a local tree inside "
+                "the workspace goes on PYTHONPATH, a local wheel/sdist is "
+                "installed offline, and a package name is installed only "
+                "when the network is allowed. isolation reports what the "
+                "host actually provided; the rlimit fallback cannot block "
+                "the network."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -409,7 +423,8 @@ def tool_specs():
                     "memory_mb": {"type": "number",
                                   "default": runner.DEFAULT_MEMORY_MB,
                                   "description": "Address-space cap; node "
-                                                 "needs at least 2048."},
+                                                 "and java need at least "
+                                                 "2048, go at least 1024."},
                     "output_kb": {"type": "number",
                                   "default": runner.DEFAULT_OUTPUT_KB,
                                   "description": "Cap per stream."},
@@ -428,8 +443,9 @@ def tool_specs():
                                        "startup hooks are refused."},
                     "deps": {
                         "type": "array", "items": {"type": "string"},
-                        "description": "Local workspace trees or package "
-                                       "names (needs network=true)."},
+                        "description": "Local workspace trees, local "
+                                        "wheel/sdist files, or package "
+                                        "names (needs network=true)."},
                     "keep_workspace": {"type": "boolean", "default": False},
                 },
             },
@@ -455,6 +471,7 @@ def do_status(_args):
         report["torch"] = ""
     report["lint"] = {name: bool(_tool(name))
                       for name in ("ruff", "pyflakes", "pytest")}
+    report["runtimes"] = runner.runtime_info()
     report["server"] = SERVER_INFO
     return report
 

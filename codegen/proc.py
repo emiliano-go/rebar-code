@@ -12,42 +12,70 @@ that finds a problem and a linter that crashed are both answers, and the
 caller is the one that knows which statuses it accepts.
 """
 import os
-import selectors
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 READ_CHUNK = 65536
+JOIN_GRACE_S = 2.0
 
 
-def _drain(pipe, state, cap):
-    """Read what is ready, keeping at most cap bytes and counting the rest."""
+def _consume(pipe, state, cap):
+    """Read one pipe to EOF, keeping at most cap bytes and counting the rest.
+
+    A reader thread per stream is deliberately boring: ``select`` on a pipe is
+    not portable to Windows, and the thread is blocked in the kernel rather
+    than spinning. The child cannot deadlock on a full pipe because this
+    drains it while the process runs.
+    """
     while True:
         try:
             chunk = os.read(pipe.fileno(), READ_CHUNK)
-        except BlockingIOError:
-            return True
         except OSError:
-            return False
+            return
         if not chunk:
-            return False
+            return
+        state["total"] += len(chunk)
         room = cap - len(state["data"])
         if room > 0:
             state["data"] += chunk[:room]
         state["dropped"] += max(0, len(chunk) - max(0, room))
-        if len(chunk) < READ_CHUNK:
-            return True
 
 
-def _kill_group(pgid, proc):
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except OSError:
+def _popen_kwargs():
+    """A new process group on each platform, without pretending they match."""
+    if os.name == "posix":
+        return {"start_new_session": True}
+    if os.name == "nt":
+        return {"creationflags": getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {}
+
+
+def _kill_tree(proc, pgid):
+    """Kill the child and everything it started, best effort."""
+    if os.name == "posix" and pgid is not None:
         try:
-            proc.kill()
+            os.killpg(pgid, signal.SIGKILL)
+            return
         except OSError:
             pass
+    if os.name == "nt":
+        # taskkill /T is the Windows equivalent of killing the process tree;
+        # it is best effort because the process may already be gone.
+        try:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5)
+            return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
 
 
 def execute(argv, timeout_s, out_cap=65536, err_cap=65536, stdin=None,
@@ -71,56 +99,50 @@ def execute(argv, timeout_s, out_cap=65536, err_cap=65536, stdin=None,
     else:
         stdin_file = open(stdin, "rb")
         stream = stdin_file
-    proc = subprocess.Popen(
-        argv, cwd=cwd, env=env, stdin=stream,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        start_new_session=True, close_fds=True)
-    pgid = os.getpgid(proc.pid)
-    selector = selectors.DefaultSelector()
-    states = {"out": {"data": b"", "dropped": 0},
-              "err": {"data": b"", "dropped": 0}}
-    caps = {"out": out_cap, "err": err_cap}
-    for name, pipe in (("out", proc.stdout), ("err", proc.stderr)):
-        os.set_blocking(pipe.fileno(), False)
-        selector.register(pipe, selectors.EVENT_READ, name)
-    deadline = started + timeout_s
-    timed_out = False
-    killed = False
-    grace = None
     try:
-        while selector.get_map():
-            now = time.monotonic()
-            if not timed_out and now >= deadline:
-                timed_out = True
-                _kill_group(pgid, proc)
-                killed = True
-                grace = now + 2.0
-            elif not killed and proc.poll() is not None:
-                # The leader is gone; anything still holding the pipes is a
-                # leftover, and a command ends when its leader ends.
-                _kill_group(pgid, proc)
-                killed = True
-                grace = now + 2.0
-            if grace is not None and now >= grace and selector.get_map():
-                break
-            wait = 0.05
-            if not timed_out:
-                wait = max(0.0, min(wait, deadline - now))
-            for key, _events in selector.select(wait):
-                if not _drain(key.fileobj, states[key.data], caps[key.data]):
-                    selector.unregister(key.fileobj)
-    finally:
-        selector.close()
+        proc = subprocess.Popen(
+            argv, cwd=cwd, env=env, stdin=stream,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            close_fds=True, **_popen_kwargs())
+    except BaseException:
         if stdin_file is not None:
             stdin_file.close()
-    if proc.poll() is None:
-        _kill_group(pgid, proc)
-        timed_out = timed_out or time.monotonic() >= deadline
+        raise
     try:
-        proc.wait(timeout=5)
+        pgid = os.getpgid(proc.pid) if os.name == "posix" else None
+    except OSError:
+        pgid = None
+    states = {"out": {"data": b"", "dropped": 0, "total": 0},
+              "err": {"data": b"", "dropped": 0, "total": 0}}
+    caps = {"out": out_cap, "err": err_cap}
+    readers = []
+    for name, pipe in (("out", proc.stdout), ("err", proc.stderr)):
+        reader = threading.Thread(
+            target=_consume, args=(pipe, states[name], caps[name]),
+            name="rebar-proc-%s" % name, daemon=True)
+        reader.start()
+        readers.append(reader)
+    deadline = started + timeout_s
+    timed_out = False
+    try:
+        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+        timed_out = True
+        _kill_tree(proc, pgid)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    else:
+        # The leader is gone; anything still holding the pipes is a leftover,
+        # and a command ends when its leader ends.
+        _kill_tree(proc, pgid)
+    finally:
+        if stdin_file is not None:
+            stdin_file.close()
+    for reader in readers:
+        reader.join(JOIN_GRACE_S)
     for pipe in (proc.stdout, proc.stderr):
         try:
             pipe.close()
@@ -141,6 +163,8 @@ def execute(argv, timeout_s, out_cap=65536, err_cap=65536, stdin=None,
         "stderr": states["err"]["data"].decode("utf-8", "replace"),
         "stdout_bytes": len(states["out"]["data"]),
         "stderr_bytes": len(states["err"]["data"]),
+        "stdout_total_bytes": states["out"]["total"],
+        "stderr_total_bytes": states["err"]["total"],
         "stdout_dropped": states["out"]["dropped"],
         "stderr_dropped": states["err"]["dropped"],
         "duration_ms": int((time.monotonic() - started) * 1000),

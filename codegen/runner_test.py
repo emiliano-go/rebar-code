@@ -117,6 +117,9 @@ def check_output_caps():
     check("output: truncation is reported", out["stdout_truncated"], True)
     check_true("output: dropped bytes are counted",
                out["stdout_dropped"] > 1000000, out["stdout_dropped"])
+    check("output: captured plus dropped is the true total",
+          out["stdout_bytes"] + out["stdout_dropped"],
+          out["stdout_total_bytes"])
     out = snippet("huge-stderr", output_kb=8, code=(
         "import sys\n"
         "for _ in range(100000): sys.stderr.write('e' * 100 + '\\n')\n"))
@@ -365,6 +368,187 @@ def check_limits():
               out["limits"].get("enforced"), True)
 
 
+# --- runtimes and test runners ----------------------------------------------
+
+SAMPLES = {
+    "python": ("print(42)", {}),
+    "bash": ("echo 42", {}),
+    "sh": ("echo 42", {}),
+    "node": ("console.log(42)", {"memory_mb": 2048}),
+    "bun": ("console.log(42)", {}),
+    "ruby": ("puts 42", {}),
+    "perl": ('print "42\\n";', {}),
+    "lua": ("print(42)", {}),
+    "php": ('<?php echo 42, "\\n";', {}),
+    "typescript": ("const x: number = 42; console.log(x);",
+                   {"memory_mb": 2048}),
+    "go": ('package main\nimport "fmt"\n'
+           'func main() { fmt.Println(42) }\n', {"memory_mb": 1024}),
+    "rust": ('fn main() { println!("42"); }\n', {"memory_mb": 2048}),
+    "c": ('#include <stdio.h>\n'
+          'int main(void) { puts("42"); return 0; }\n', {}),
+    "cpp": ('#include <iostream>\n'
+            'int main() { std::cout << "42\\n"; }\n', {}),
+    "java": ('public class Main { public static void main(String[] a) '
+             '{ System.out.println(42); } }\n', {"memory_mb": 2048}),
+    "sql": ("select 42;\n", {}),
+}
+
+
+def check_runtimes():
+    info = runner.runtime_info()
+    check("runtime: every snippet language is reported",
+          sorted(info), sorted(set(runner.LANGUAGES) - {"command"}))
+    check("runtime: python is available", info["python"]["available"], True)
+    for language in runner.LANGUAGES:
+        if language == "command" or language not in SAMPLES:
+            continue
+        if not info[language]["available"]:
+            print("  (%s absent: runtime check skipped)" % language)
+            continue
+        code, kwargs = SAMPLES[language]
+        out = snippet(language, code=code, language=language, timeout_s=30,
+                      **kwargs)
+        check("%s: runs a trivial snippet" % language, out["status"], "done")
+        check("%s: prints 42" % language, out["stdout"].strip(), "42")
+
+
+def check_test_runners():
+    cases = [("unittest",
+              {"test_x.py": "import unittest\n"
+                            "class T(unittest.TestCase):\n"
+                            "    def test_ok(self): self.assertEqual(1 + 1, 2)\n"},
+              [sys.executable, "-m", "unittest", "-q", "test_x"], {}, 512,
+              None)]
+    pytest = shutil.which("pytest")
+    if pytest:
+        cases.append(("pytest",
+                      {"test_x.py": "def test_ok():\n    assert 1 + 1 == 2\n"},
+                      [pytest, "-q"], {}, 512, None))
+    node = shutil.which("node")
+    if node:
+        cases.append(("node-test",
+                      {"x.test.js": 'const test = require("node:test");\n'
+                                    'const a = require("node:assert");\n'
+                                    'test("ok", () => a.equal(1 + 1, 2));\n'},
+                      [node, "--test", "x.test.js"], {}, 2048, None))
+    go = shutil.which("go")
+    if go:
+        cases.append(("go-test",
+                      {"go.mod": "module x\n\ngo 1.22\n",
+                       "x_test.go": 'package x\nimport "testing"\n'
+                                    'func TestOK(t *testing.T) '
+                                    '{ if 1+1 != 2 { t.Fail() } }\n'},
+                      [go, "test", "./..."], {"GO111MODULE": "on"}, 1024,
+                      None))
+    cargo = shutil.which("cargo")
+    if cargo:
+        cases.append(("cargo-test",
+                      {"Cargo.toml": '[package]\nname = "x"\n'
+                                     'version = "0.1.0"\nedition = "2021"\n',
+                       "src/lib.rs": "#[test]\nfn ok() { assert_eq!(1 + 1, 2); }\n"},
+                      [cargo, "test", "-q"],
+                      {"CARGO_NET_OFFLINE": "true"}, 2048, None))
+    bash = shutil.which("bash")
+    if bash:
+        cases.append(("shell-test",
+                      {"x.sh": "#!/bin/bash\nset -e\ntest 1 -eq 1\n"},
+                      [bash, "x.sh"], {}, 512, None))
+    sqlite = shutil.which("sqlite3")
+    if sqlite:
+        cases.append(("sql-test",
+                      {"x.sql": "create table t(x);\n"
+                                "insert into t values (42);\n"
+                                "select x from t;\n"},
+                      [sqlite, "-bail", ":memory:"], {}, 512,
+                      ".read x.sql\n"))
+    for name, files, command, env, memory_mb, stdin in cases:
+        out = snippet(name, language="command", command=command, files=files,
+                      env=env, memory_mb=memory_mb, stdin=stdin,
+                      timeout_s=60)
+        check("%s: the test command exits 0" % name, out["status"], "done")
+    for name, exe, flag in (("javac", shutil.which("javac"), "-version"),
+                           ("java", shutil.which("java"), "-version")):
+        if not exe:
+            continue
+        out = snippet(name + "-version", language="command",
+                      command=[exe, flag], memory_mb=2048)
+        check("%s: a direct JVM command exits 0" % name, out["status"],
+              "done")
+        check_true("%s: bounded JVM options were applied" % name,
+                   bool(out["limits"].get("jvm_opts")), out["limits"])
+
+
+def check_policy():
+    old = os.environ.get("REBAR_RUN_SANDBOX")
+    try:
+        os.environ["REBAR_RUN_SANDBOX"] = "bogus"
+        out = snippet("bad-mode", code="print(1)")
+        check("policy: an unknown sandbox mode is refused",
+              out["status"], "refused")
+        check("policy: the refusal names the mode", out["reason"],
+              "bad-sandbox-mode")
+        os.environ["REBAR_RUN_SANDBOX"] = "unshare"
+        out = snippet("unshare-network", code="print(1)", network=True)
+        check("policy: an explicit engine that cannot satisfy the request "
+              "is refused", out["status"], "refused")
+        check("policy: the refusal names the sandbox", out["reason"],
+              "sandbox-unavailable")
+        os.environ["REBAR_RUN_SANDBOX"] = "rlimit"
+        out = snippet("rlimit", code="print(1)")
+        check("policy: rlimit does not claim network isolation",
+              out["isolation"].get("network"), "unavailable")
+    finally:
+        if old is None:
+            os.environ.pop("REBAR_RUN_SANDBOX", None)
+        else:
+            os.environ["REBAR_RUN_SANDBOX"] = old
+
+
+def check_prefixes():
+    base = "/var/tmp"
+    if not os.path.isdir(base) or not os.access(base, os.W_OK):
+        print("  (/var/tmp is not writable: prefix mount check skipped)")
+        return
+    prefix = tempfile.mkdtemp(prefix="runner-prefix-", dir=base)
+    try:
+        os.makedirs(os.path.join(prefix, "bin"))
+        os.makedirs(os.path.join(prefix, "lib"))
+        tool = os.path.join(prefix, "bin", "tool")
+        with open(tool, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n")
+        os.chmod(tool, 0o755)
+        args = runner._mount_prefixes([tool], "command")
+        pairs = list(zip(args, args[1:]))
+        check_true("prefix: the executable's install root is mounted",
+                   ("--ro-bind", prefix) in pairs, args)
+        check_true("prefix: the home directory is not mounted",
+                   ("--ro-bind", os.path.realpath(os.path.expanduser("~")))
+                   not in pairs, args)
+    finally:
+        shutil.rmtree(prefix, ignore_errors=True)
+
+
+def check_command_edges():
+    out = runner.run(language="command", command=["/nonexistent/runner-edge"])
+    check("command: a missing executable is refused, not raised",
+          out["status"], "refused")
+    check("command: the refusal names the launch", out["reason"],
+          "exec-failed")
+    out = runner.run(code="console.log(42)", language="javascript",
+                     memory_mb=2048)
+    check("command: a language alias resolves", out["language"], "node")
+    check("command: the alias actually runs", out["stdout"], "42\n")
+    out = runner.run(code="print(1)", deps=["--index-url=http://127.0.0.1:1"])
+    check("command: a pip option is not accepted as a dependency",
+          out["status"], "refused")
+    check("command: the dependency refusal names the reason",
+          out["reason"], "bad-dependency")
+    out = runner.run(code="fn main( {", language="rust", memory_mb=2048)
+    check("command: a compile failure is an error", out["status"], "error")
+    check("command: the failing phase is named", out["phase"], "compile")
+
+
 # --- cleanup and concurrency ------------------------------------------------
 
 def check_cleanup():
@@ -415,6 +599,11 @@ def main():
     check_env()
     check_deps()
     check_limits()
+    check_runtimes()
+    check_test_runners()
+    check_policy()
+    check_prefixes()
+    check_command_edges()
     check_cleanup()
     check_concurrency()
     total = len(PASS) + len(FAIL)

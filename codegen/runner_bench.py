@@ -28,6 +28,15 @@ CASES = {
     "python-start": {"code": "pass"},
     "bash-start": {"language": "bash", "code": "true"},
     "node-start": {"language": "node", "memory_mb": 2048, "code": "0"},
+    "ruby-start": {"language": "ruby", "code": "puts 1"},
+    "sql-start": {"language": "sql", "code": "select 1;"},
+    "ts-start": {"language": "typescript", "memory_mb": 2048,
+                 "code": "const x: number = 1; console.log(x)"},
+    "rust-start": {"language": "rust", "memory_mb": 2048,
+                   "code": "fn main() {}"},
+    "java-start": {"language": "java", "memory_mb": 2048,
+                   "code": "public class Main { public static void main"
+                           "(String[] a) {} }"},
     "alloc-64mb": {"code": (
         "a = 'x' * (64 * 1024 * 1024)\n"
         "print('allocated', len(a))\n"
@@ -96,8 +105,16 @@ def main():
         print(json.dumps(rss_case(sys.argv[2])))
         return 0
     rows = []
-    for name in ("python-start", "bash-start", "node-start"):
-        if name == "node-start" and not __import__("shutil").which("node"):
+    info = runner.runtime_info()
+    for name, language in (("python-start", "python"),
+                           ("bash-start", "bash"),
+                           ("node-start", "node"),
+                           ("ruby-start", "ruby"),
+                           ("sql-start", "sql"),
+                           ("ts-start", "typescript"),
+                           ("rust-start", "rust"),
+                           ("java-start", "java")):
+        if not info.get(language, {}).get("available"):
             continue
         rows.append(latency(name))
     for name in ("alloc-64mb", "alloc-over-limit", "output-2mb-cap-32k",
