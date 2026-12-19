@@ -139,6 +139,7 @@ reported missing just because the venv was never activated.
 | `code_explain` | `codeinspect.explain()`, pure AST facts and a bounded call-site scan |
 | `code_scaffold` | the base's `scaffold_cegis()`, over a template tree on disk |
 | `code_generate` | `codegen/shapegen.py` discovery and grading, filling through `slot_editor.gen_span` when the model components exist |
+| `code_run` | `codegen/runner.py`: a disposable workspace, bubblewrap mounts when available, `prlimit` caps, and `codegen/proc.py` for bounded capture |
 
 Each tool declares an input schema and an output schema, and every reply
 carries a Markdown summary in `content` plus the same fields in
@@ -155,6 +156,8 @@ the contract test.
 | `model/sync_test.py` | the decoder copy matches the base body, every seam export resolves, and the checkout, gitlink and `BASE_PIN` name one commit |
 | `model/rebar_paths_test.py` | the resolver's order and its refusal reasons: `REBAR_HOME` over submodule over sibling, pin mismatch skipped, sibling-ahead and `REBAR_ALLOW_PIN_DRIFT` kept, gitlink read from mode 160000 only |
 | `model/copyfix2_test.py` | the branch-owned retrieval index passes its correctness battery |
-| `codegen/server_test.py` | the MCP contract: handshake, six tools with schemas, one real round trip per tool with a `presentation` slice, and JSON-RPC errors for a bad tool, a missing argument and an unknown method |
+| `codegen/server_test.py` | the MCP contract: handshake, seven tools with schemas, one real round trip per tool with a `presentation` slice, and JSON-RPC errors for a bad tool, a missing argument and an unknown method |
+| `codegen/runner_test.py` | the sandbox against adversarial cases: deadline, output cap, memory cap, fork bomb, write outside, symlink escape, private `/tmp`, network block and opt-in, stdin, signals, shell injection, malformed code, env sanitization, deps, cleanup, concurrency |
+| `codegen/proc_test.py` | the bounded process helper: caps, stdin forms, timeout, process-group kill, signal naming, cwd/env |
 | `codegen/shapegen_test.py` | the recorded baseline: discovery, single-line slots, tickets, the ladder |
 | `codegen/shapegen_complex_test.py` | complex slots (multi-line, nested, signature, class), bounded repair improves only, the step gate refuses deletions, invalid fills are refused rather than counted |

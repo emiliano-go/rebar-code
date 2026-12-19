@@ -3,7 +3,7 @@
 The server is what a harness talks to, so this suite holds it to that job:
 
   1. ``initialize`` answers with the protocol version and its own name;
-  2. ``tools/list`` advertises exactly the six tools, each with an input and
+  2. ``tools/list`` advertises exactly the seven tools, each with an input and
      an output schema;
   3. every tool answers a real call with a text block and a
      ``structuredContent`` payload carrying a ``presentation`` slice, using a
@@ -29,7 +29,7 @@ FAILS = []
 TOTAL = [0]
 
 TOOLS = ["code_status", "code_review", "code_outline", "code_explain",
-         "code_scaffold", "code_generate"]
+         "code_scaffold", "code_generate", "code_run"]
 
 APP = '''"""A tiny app, for the tools to read."""
 import os
@@ -123,7 +123,7 @@ def test_handshake():
          init.get("protocolVersion") == "2025-06-18", init.get("protocolVersion"))
     tools = (answers[1].get("result") or {}).get("tools") or []
     names = [tool.get("name") for tool in tools]
-    gate("exactly the six tools, by name", names == TOOLS, names)
+    gate("exactly the seven tools, by name", names == TOOLS, names)
     gate("every tool advertises an input schema",
          all(isinstance(tool.get("inputSchema"), dict) for tool in tools))
     gate("every tool advertises an output schema",
@@ -147,12 +147,17 @@ def test_calls(tmp):
                                "template_root": tmp}),
         call("code_generate", {"target": package, "limit": 2,
                                "use_model": False}),
+        call("code_run", {"language": "python",
+                          "code": "print('run', 2 + 3)"}),
     ])
-    gate("one answer per request", len(answers) == 7, len(answers))
-    if len(answers) != 7:
+    gate("one answer per request", len(answers) == 8, len(answers))
+    if len(answers) != 8:
         return
-    gate("every stdout line was JSON-RPC", len(raw) == 7, len(raw))
-    for answer, name in zip(answers, TOOLS + ["code_review"]):
+    gate("every stdout line was JSON-RPC", len(raw) == 8, len(raw))
+    call_names = ["code_status", "code_review", "code_review",
+                  "code_outline", "code_explain", "code_scaffold",
+                  "code_generate", "code_run"]
+    for answer, name in zip(answers, call_names):
         result = answer.get("result") or {}
         content = result.get("content") or []
         structured = result.get("structuredContent") or {}
@@ -240,6 +245,14 @@ def test_calls(tmp):
     gate("code_generate names why model fills did not run (or ran)",
          (generate.get("model") or {}).get("status") in ("done", "na"),
          (generate.get("model") or {}).get("status"))
+
+    ran = answers[7]["result"]["structuredContent"]
+    gate("code_run exits 0", ran.get("status"), "done")
+    gate("code_run captures stdout", (ran.get("stdout") or "").strip(),
+         "run 5")
+    gate("code_run names its isolation",
+         (ran.get("isolation") or {}).get("engine")
+         in ("bwrap", "unshare", "rlimit"), ran.get("isolation"))
 
 
 def test_errors():

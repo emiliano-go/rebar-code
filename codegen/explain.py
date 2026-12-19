@@ -42,7 +42,6 @@ import importlib.util
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -50,8 +49,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 try:                                        # imported as codegen.explain
     from . import definitions as _defs
+    from . import proc
 except ImportError:                         # run as codegen/explain.py
     import definitions as _defs
+    import proc
 
 MAX_FILE_BYTES = 400_000
 MAX_NOTES = 400
@@ -534,15 +535,16 @@ def _ruff_findings(source, filename):
     cmd = [exe, "check", "--output-format=json", "--select=E,F,W",
            "--no-cache", "--stdin-filename", filename, "-"]
     try:
-        r = subprocess.run(cmd, input=source, capture_output=True, text=True,
-                           timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        r = proc.execute(cmd, 30, stdin=source.encode("utf-8"))
+    except OSError as exc:
         return [], "na: %s: %s" % (type(exc).__name__, exc)
-    if r.returncode not in (0, 1):
-        return [], "na: ruff exit %d: %s" % (
-            r.returncode, (r.stderr or "").strip()[:120])
+    if r["timed_out"]:
+        return [], "na: TimeoutExpired: ruff killed after 30s"
+    if r["exit_code"] not in (0, 1):
+        return [], "na: ruff exit %s: %s" % (
+            r["exit_code"], (r["stderr"] or "").strip()[:120])
     try:
-        data = json.loads(r.stdout or "[]")
+        data = json.loads(r["stdout"] or "[]")
     except ValueError as exc:
         return [], "na: unreadable ruff output: %s" % exc
     if isinstance(data, dict):
@@ -567,12 +569,13 @@ def _pyflakes_findings(source, filename):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(source)
         try:
-            r = subprocess.run([sys.executable, "-m", "pyflakes", path],
-                               capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            r = proc.execute([sys.executable, "-m", "pyflakes", path], 30)
+        except OSError as exc:
             return [], "na: %s: %s" % (type(exc).__name__, exc)
+        if r["timed_out"]:
+            return [], "na: TimeoutExpired: pyflakes killed after 30s"
     out = []
-    for line in (r.stdout or "").splitlines():
+    for line in (r["stdout"] or "").splitlines():
         parts = line.split(":", 3)
         if len(parts) < 4:
             continue

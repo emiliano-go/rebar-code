@@ -132,6 +132,7 @@ bash codegen/serve     # the stdio server; an MCP client speaks JSON-RPC to it
 | `code_explain` | Parsed facts for a file and one symbol: signature, statements, calls, callees defined here, and every call site that reaches it |
 | `code_scaffold` | Stamp a template tree with one shared rename map, through the base's CEGIS loop, recording every dropped segment |
 | `code_generate` | Discover shapes, derive their slots, and fill them with the byte model when torch, a checkpoint and the retrieval index are present |
+| `code_run` | Run a snippet, test or build in a disposable sandbox: clean environment, kernel limits, capped output, and a workspace-only mount with the network unshared unless explicitly allowed |
 
 Every reply carries a Markdown summary in `content` and the same fields in
 `structuredContent` with a `presentation` slice. A component that is missing

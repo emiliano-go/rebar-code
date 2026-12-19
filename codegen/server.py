@@ -9,6 +9,7 @@ verbs instead of asking a person to remember CLI flags:
     code_explain    one file, and one symbol in it, as parsed facts
     code_scaffold   stamp a template tree with one shared rename map (CEGIS)
     code_generate   discover shapes, derive slots, fill them with the model
+    code_run        run a snippet, test or build in a bounded sandbox
 
 Every tool is backed by real code: ``model/rebar_paths.py`` resolves the base
 checkout, the base's own ``tool_system/rebar_code.py`` does review, outline
@@ -30,7 +31,6 @@ stdout: a stray print corrupts the stream, so human text goes to stderr.
 import json
 import os
 import shutil
-import subprocess
 import sys
 import traceback
 
@@ -50,7 +50,9 @@ if _BIN and _BIN not in os.environ.get("PATH", "").split(os.pathsep):
     os.environ["PATH"] = _BIN + os.pathsep + os.environ.get("PATH", "")
 
 import codeinspect  # noqa: E402
+import proc  # noqa: E402
 import rebar_paths  # noqa: E402
+import runner  # noqa: E402
 
 SERVER_INFO = {"name": "rebar-code", "version": "0.1.0"}
 PROTOCOL_VERSION = "2025-06-18"
@@ -186,6 +188,33 @@ OUTPUT_SCHEMAS = {
             "model": {"type": "object"},
             "reason": {"type": "string"},
             "detail": {"type": "string"},
+            "presentation": {"type": "object"},
+        },
+    },
+    "code_run": {
+        "type": "object",
+        "required": ["status", "exit_code", "stdout", "stderr", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "language": {"type": "string"},
+            "exit_code": {"oneOf": [{"type": "number"}, {"type": "null"}]},
+            "signal": {"type": "string"},
+            "timed_out": {"type": "boolean"},
+            "stdout": {"type": "string"},
+            "stderr": {"type": "string"},
+            "stdout_bytes": {"type": "number"},
+            "stderr_bytes": {"type": "number"},
+            "stdout_truncated": {"type": "boolean"},
+            "stderr_truncated": {"type": "boolean"},
+            "stdout_dropped": {"type": "number"},
+            "stderr_dropped": {"type": "number"},
+            "duration_ms": {"type": "number"},
+            "isolation": {"type": "object"},
+            "limits": {"type": "object"},
+            "network": {"type": "boolean"},
+            "workspace": {"type": "string"},
             "presentation": {"type": "object"},
         },
     },
@@ -334,6 +363,77 @@ def tool_specs():
                 },
             },
         },
+        {
+            "name": "code_run",
+            "description": (
+                "Run a snippet, a test or a build in a disposable workspace "
+                "under TMPDIR and return its exit code, stdout and stderr. "
+                "The run gets a clean environment, kernel limits (wall clock, "
+                "address space, file size, processes, open files) and, when "
+                "bubblewrap is installed, a mount namespace where only the "
+                "workspace is writable, /tmp is private and the network is "
+                "unshared unless network=true. command is exec'd as a list; "
+                "a command string requires shell=true. files are written "
+                "into the workspace first (relative paths only). deps are "
+                "python dependencies: a local tree inside the workspace goes "
+                "on PYTHONPATH, a package name is installed only when the "
+                "network is allowed."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "language": {
+                        "type": "string",
+                        "enum": list(runner.LANGUAGES), "default": "python",
+                        "description": "Interpreter for code, or command "
+                                       "for an explicit argv."},
+                    "code": {
+                        "type": "string", "default": "",
+                        "description": "The snippet to run."},
+                    "command": {
+                        "oneOf": [
+                            {"type": "array", "items": {"type": "string"}},
+                            {"type": "string"}],
+                        "description": "argv to exec instead of a snippet; a "
+                                       "string needs shell=true."},
+                    "files": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string"},
+                        "description": "Relative path -> text content, "
+                                       "written into the workspace."},
+                    "stdin": {
+                        "type": "string",
+                        "description": "Text for standard input; absent "
+                                       "means closed."},
+                    "timeout_s": {"type": "number",
+                                  "default": runner.DEFAULT_TIMEOUT_S},
+                    "memory_mb": {"type": "number",
+                                  "default": runner.DEFAULT_MEMORY_MB,
+                                  "description": "Address-space cap; node "
+                                                 "needs at least 2048."},
+                    "output_kb": {"type": "number",
+                                  "default": runner.DEFAULT_OUTPUT_KB,
+                                  "description": "Cap per stream."},
+                    "disk_mb": {"type": "number",
+                                "default": runner.DEFAULT_DISK_MB},
+                    "network": {"type": "boolean", "default": False,
+                                "description": "Allow the run to share the "
+                                               "host network."},
+                    "shell": {"type": "boolean", "default": False,
+                              "description": "Allow a command string to be "
+                                             "interpreted by bash."},
+                    "env": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string"},
+                        "description": "Extra environment names; loader and "
+                                       "startup hooks are refused."},
+                    "deps": {
+                        "type": "array", "items": {"type": "string"},
+                        "description": "Local workspace trees or package "
+                                       "names (needs network=true)."},
+                    "keep_workspace": {"type": "boolean", "default": False},
+                },
+            },
+        },
     ]
     for spec in specs:
         spec["outputSchema"] = OUTPUT_SCHEMAS[spec["name"]]
@@ -376,11 +476,10 @@ def _tool(name):
     if not found:
         return None
     try:
-        done = subprocess.run([found, "--version"], capture_output=True,
-                              timeout=20)
-    except (OSError, subprocess.SubprocessError):
+        done = proc.execute([found, "--version"], 20)
+    except OSError:
         return None
-    return found if done.returncode == 0 else None
+    return found if done["exit_code"] == 0 else None
 
 
 def do_review(args):
@@ -407,6 +506,24 @@ def do_generate(args):
         use_model=bool(args.get("use_model", False)),
         ckpt=args.get("ckpt", ""), gate_ckpt=args.get("gate_ckpt", ""),
         index=args.get("index", ""), dev=args.get("dev", "cpu"))
+
+
+def do_run(args):
+    return runner.run(
+        code=args.get("code", ""),
+        language=args.get("language", "python"),
+        command=args.get("command"),
+        files=args.get("files") or {},
+        stdin=args.get("stdin"),
+        timeout_s=args.get("timeout_s", runner.DEFAULT_TIMEOUT_S),
+        memory_mb=args.get("memory_mb", runner.DEFAULT_MEMORY_MB),
+        output_kb=args.get("output_kb", runner.DEFAULT_OUTPUT_KB),
+        disk_mb=args.get("disk_mb", runner.DEFAULT_DISK_MB),
+        network=bool(args.get("network", False)),
+        shell=bool(args.get("shell", False)),
+        env=args.get("env") or {},
+        deps=args.get("deps") or [],
+        keep_workspace=bool(args.get("keep_workspace", False)))
 
 
 # --- replies ----------------------------------------------------------------
@@ -653,13 +770,42 @@ def text_generate(payload):
     return "\n".join(lines)
 
 
+def text_run(payload):
+    if payload.get("status") == "refused":
+        return _na_text(payload, "run")
+    lines = ["Run `%s`: %s." % (payload.get("language") or "command",
+                               runner.summary(payload))]
+    if payload.get("timed_out"):
+        lines.append("The deadline ended it; the process group was killed.")
+    for key, label in (("stdout", "stdout"), ("stderr", "stderr")):
+        text = payload.get(key) or ""
+        if not text:
+            continue
+        cut = text[:4000]
+        lines += ["", "%s:" % label, fence("", cut)]
+        if len(text) > len(cut):
+            lines.append("(%d more characters in structuredContent)"
+                         % (len(text) - len(cut)))
+        if payload.get(key + "_truncated"):
+            lines.append("(%s truncated: %d bytes dropped)"
+                         % (label, payload.get(key + "_dropped") or 0))
+    isolation = payload.get("isolation") or {}
+    if isolation:
+        lines += ["", "Isolation: %s; network %s; pids %s." % (
+            isolation.get("engine"), isolation.get("network"),
+            isolation.get("pids"))]
+    return "\n".join(lines)
+
+
 RENDERERS = {"code_status": text_status, "code_review": text_review,
              "code_outline": text_outline, "code_explain": text_explain,
-             "code_scaffold": text_scaffold, "code_generate": text_generate}
+             "code_scaffold": text_scaffold, "code_generate": text_generate,
+             "code_run": text_run}
 
 HANDLERS = {"code_status": do_status, "code_review": do_review,
             "code_outline": do_outline, "code_explain": do_explain,
-            "code_scaffold": do_scaffold, "code_generate": do_generate}
+            "code_scaffold": do_scaffold, "code_generate": do_generate,
+            "code_run": do_run}
 
 _VERDICTS = {"done": "done", "abstain": "na", "na": "na"}
 
@@ -742,7 +888,7 @@ def handle(request):
                                "isError": True})
             return
         # Every reply carries the slice a call row needs, computed once here so
-        # the six tools cannot disagree about what a verdict looks like.
+        # the tools cannot disagree about what a verdict looks like.
         payload["presentation"] = presentation(payload)
         render = RENDERERS.get(name)
         text = (render(payload) if render is not None

@@ -20,7 +20,6 @@ anything.
 import argparse
 import json
 import os
-import subprocess
 import sys
 import time
 
@@ -30,6 +29,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "model"))
 
 import rebar_paths  # noqa: E402
+import proc  # noqa: E402
 
 MIN_PYTHON = (3, 10)
 LINT_ENGINES = ("ruff", "pyflakes", "pytest")
@@ -179,11 +179,10 @@ def _runs(name):
     """
     for exe in _candidates(name):
         try:
-            done = subprocess.run([exe, "--version"], capture_output=True,
-                                  timeout=20)
-        except (OSError, subprocess.SubprocessError):
+            done = proc.execute([exe, "--version"], 20)
+        except OSError:
             continue
-        if done.returncode == 0:
+        if done["exit_code"] == 0:
             return True
     return False
 
@@ -218,12 +217,14 @@ def check_venv():
 def smoke_mcp():
     """Round-trip every MCP tool over stdio, by running the server suite."""
     started = time.time()
-    done = subprocess.run([sys.executable, os.path.join(HERE, "server_test.py")],
-                          cwd=ROOT, capture_output=True, text=True)
-    last = (done.stdout or "").strip().splitlines()
-    return Step("MCP round trip", done.returncode == 0,
-                (last[-1] if last else "(no output)") +
-                " in %.1f s" % (time.time() - started),
+    done = proc.execute([sys.executable, os.path.join(HERE, "server_test.py")],
+                        600, out_cap=1048576, err_cap=1048576, cwd=ROOT)
+    last = (done["stdout"] or "").strip().splitlines()
+    ok = done["exit_code"] == 0 and not done["timed_out"]
+    return Step("MCP round trip", ok,
+                (last[-1] if last else "(no output)")
+                + (" (timed out)" if done["timed_out"] else "")
+                + " in %.1f s" % (time.time() - started),
                 "python3 codegen/server_test.py for the full output")
 
 
