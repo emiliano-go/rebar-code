@@ -11,9 +11,9 @@ find out what it can generate for it, and where it stops.
 | `codegen_diag2.py` | The open-book exam: `ByteIndexV2` retrieval in front of generation, with retrieval quality and gate behaviour recorded |
 | `slot_editor.py` | Deterministic-intent slot editing: `slice_lines` plus the slot editor, where a fixed intent leaves the model only the body to fill |
 | `shapegen.py` | The general form of the same claim: discovers shapes, slots and tickets in any Python tree, fills the structure on the measured path, and grades the result on a ladder instead of a boolean |
-| `codeinspect.py` | Grounded repository inspection behind the MCP tools: AST facts and a bounded call-site scan, plus the base's review/outline/scaffold wrapped over disk targets |
-| `server.py` | The MCP stdio server: `code_status`, `code_review`, `code_outline`, `code_explain`, `code_scaffold`, `code_generate`, `code_run` as newline-delimited JSON-RPC |
-| `server_test.py` | The MCP contract test: handshake, seven tools with schemas, one round trip per tool, and JSON-RPC errors |
+| `codeinspect.py` | Grounded repository inspection behind the MCP tools: AST facts, a bounded call-site scan, text search, symbol lookup and read-only git, plus the base's review/outline/scaffold wrapped over disk targets |
+| `server.py` | The MCP stdio server: `code_status`, `code_review`, `code_outline`, `code_explain`, `code_scaffold`, `code_generate`, `code_run`, `code_search`, `code_symbols`, `code_git` as newline-delimited JSON-RPC |
+| `server_test.py` | The MCP contract test: handshake, ten tools with schemas and annotations, one round trip per tool, malformed-message survival, and JSON-RPC errors |
 | `runner.py` | The code sandbox: disposable workspace, clean environment, `prlimit` caps and bounded capture, bubblewrap mount/pid/network namespaces when the host has them, policy refusals for shell strings and unallowed network/deps |
 | `runner_test.py` | The sandbox's adversarial cases: infinite loop, fork bomb, huge output, writes outside, symlinks, network, stdin, signals, injection, malformed code, env, deps, cleanup, concurrency |
 | `runner_bench.py` | Reproducible latency, cap and RSS measurements for the sandbox |
@@ -42,9 +42,11 @@ as tools. Start it with `bash codegen/serve` (or `python3 codegen/server.py`).
 Every reply is a Markdown summary in `content` and the same fields in
 `structuredContent` with a `presentation` slice. A missing linter, torch or
 checkpoint is answered as `na` with the reason.
+
 | `definitions.py` | Rich definition extraction: every class and function (methods, nested ones, async) with signature, parameter kinds, annotations and defaults, return, docstring, decorators, bases, captures, recursion, complexity, patterns and line notes, from `ast` + `symtable` only |
 | `explain.py` | The reader-facing layer over it: `analyze_*`, `outline_*`, `review_*`, `explain_definition`, the optional model phrasing hook, and the CLI |
 | `explain_bench.py` | Before/after over the fixture corpus: the base `outline` handler vs this extractor, counts only |
+
 ## The general path
 
 `slot_editor.py` is the recorded baseline: four probes, one app file, a
