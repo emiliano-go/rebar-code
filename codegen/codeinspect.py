@@ -31,6 +31,9 @@ SKIP_DIRS = {".git", "__pycache__", "node_modules", "venv", ".venv", "build",
 MAX_FILE_BYTES = 400_000
 MAX_FILES = 2000
 MAX_READ_BYTES = 1_000_000
+#: A directory outline is a module map, not a dump: enough files to see a
+#: package's shape, few enough that one reply stays readable.
+MAX_OUTLINE_FILES = 20
 #: How much of a file is probed for a NUL byte before it is called binary.
 BINARY_PROBE = 8192
 
@@ -874,14 +877,45 @@ def outline(root, target):
                 "detail": "no file or directory at %r under %s"
                           % (target, root)}
     if os.path.isdir(path):
-        return {"status": "na", "reason": "not_a_file",
-                "detail": "%s is a directory; outline takes one file"
-                          % rel(path, root)}
+        return _outline_tree(root, path)
     got = _base_rebar_code().outline([path], "outline %s" % path)
     if got is None:
         return {"status": "na", "reason": "not_an_outline_command",
                 "detail": path}
     return got
+
+
+def _outline_tree(root, path):
+    """Outline every Python file under ``path`` as one module map.
+
+    A caller onboarding a repository asks "what is in this package", not
+    "what is in this one file", so a directory target answers with one row
+    per file. Rows are repo-relative to the outlined tree (the repository
+    being onboarded), sorted, and bounded: ``truncated`` says when the cap
+    left files out instead of silently dropping them.
+    """
+    files = py_files(path, MAX_OUTLINE_FILES)
+    if not files:
+        return {"status": "na", "reason": "no_files",
+                "detail": "no Python files under %s" % rel(path, root)}
+    rows = []
+    for f in files:
+        got = _base_rebar_code().outline([f], "outline %s" % f)
+        if got is None or got.get("status") != "done":
+            continue
+        got.pop("presentation", None)
+        got["file"] = rel(f, path)
+        rows.append(got)
+    if not rows:
+        return {"status": "na", "reason": "not_an_outline_command",
+                "detail": rel(path, root)}
+    rows.sort(key=lambda row: row.get("file") or "")
+    return {"status": "done", "tool": "outline", "action": "outline_tree",
+            "file": rel(path, root), "files": rows,
+            "files_outlined": len(rows),
+            "lines": sum(row.get("lines") or 0 for row in rows),
+            "truncated": len(files) >= MAX_OUTLINE_FILES,
+            "classes": [], "functions": []}
 
 
 def scaffold(root, instruction, template_root=""):

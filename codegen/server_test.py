@@ -364,6 +364,14 @@ def test_wire():
 def test_new_calls(tmp):
     """Search, symbols, and the refusals the old surface answered wrongly."""
     package, app = tree(tmp)
+    # A second package, for the directory outline and the documented `root`
+    # spelling of code_symbols: two files so the map is genuinely multi-file.
+    more = os.path.join(package, "more")
+    os.makedirs(more, exist_ok=True)
+    with open(os.path.join(more, "helper.py"), "w", encoding="utf-8") as fh:
+        fh.write("def helper():\n    return 1\n")
+    with open(os.path.join(more, "other.py"), "w", encoding="utf-8") as fh:
+        fh.write("from helper import helper\n\n\ndef use():\n    return helper()\n")
     notes = os.path.join(tmp, "notes.md")
     with open(notes, "w", encoding="utf-8") as fh:
         fh.write("# notes\n")
@@ -381,9 +389,11 @@ def test_new_calls(tmp):
         call("code_run", {"code": "print(1)", "files": []}),
         call("code_run", {"code": "print(1)", "deps": "requests"}),
         call("code_run", {"command": ["echo", "hi"]}),
+        call("code_outline", {"target": more}),
+        call("code_symbols", {"name": "helper", "root": more}),
     ])
-    gate("one answer per new call", len(answers) == 10, len(answers))
-    if len(answers) != 10:
+    gate("one answer per new call", len(answers) == 12, len(answers))
+    if len(answers) != 12:
         return
 
     found = answers[0]["result"]["structuredContent"]
@@ -435,6 +445,23 @@ def test_new_calls(tmp):
          command.get("language") == "command"
          and (command.get("stdout") or "").strip() == "hi",
          command.get("language"))
+
+    tree_map = answers[10]["result"]["structuredContent"]
+    rows = tree_map.get("files") or []
+    gate("code_outline maps a directory as one row per file",
+         tree_map.get("status") == "done"
+         and [row.get("file") for row in rows] == ["helper.py", "other.py"],
+         [row.get("file") for row in rows])
+    gate("code_outline tree rows are relative and complete",
+         all(not os.path.isabs(row.get("file") or "/") for row in rows)
+         and tree_map.get("lines") == sum(row.get("lines") or 0 for row in rows)
+         and tree_map.get("truncated") is False,
+         (tree_map.get("lines"), tree_map.get("truncated")))
+    rooted = answers[11]["result"]["structuredContent"]
+    gate("code_symbols honors the documented root argument",
+         [(row.get("name"), row.get("line"))
+          for row in rooted.get("definitions") or []] == [("helper", 1)],
+         rooted.get("definitions"))
 
 
 def test_scope(tmp):

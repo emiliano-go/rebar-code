@@ -135,6 +135,9 @@ OUTPUT_SCHEMAS = {
             "imports": {"type": "array", "items": {"type": "string"}},
             "classes": {"type": "array", "items": {"type": "object"}},
             "functions": {"type": "array", "items": {"type": "object"}},
+            "files": {"type": "array", "items": {"type": "object"}},
+            "files_outlined": {"type": "number"},
+            "truncated": {"type": "boolean"},
             "reason": {"type": "string"},
             "detail": {"type": "string"},
             "presentation": {"type": "object"},
@@ -715,8 +718,11 @@ def do_search(args):
 
 
 def do_symbols(args):
+    # `root` is the documented MCP spelling; `target` is the internal one the
+    # CLI and older callers use. Both name the tree to scope the search to.
+    target = args.get("target") or args.get("root") or ""
     return codeinspect.symbols(
-        ROOT, args["name"], target=args.get("target", ""),
+        ROOT, args["name"], target=target,
         scope=args.get("scope", ""), limit=args.get("limit", 20))
 
 
@@ -825,7 +831,25 @@ def text_review(payload):
 def text_outline(payload):
     if payload.get("status") != "done":
         return _na_text(payload, "outlined")
+    if payload.get("files"):
+        lines = ["`%s`: %s files, %s lines."
+                 % (payload.get("file"), payload.get("files_outlined"),
+                    payload.get("lines"))]
+        for row in payload["files"]:
+            lines += ["", "### `%s` (%s lines)"
+                      % (row.get("file"), row.get("lines"))]
+            lines += _outline_rows(row)
+        if payload.get("truncated"):
+            lines += ["", "Truncated: the file cap left later files out."]
+        return "\n".join(lines)
     lines = ["`%s`: %s lines." % (payload.get("file"), payload.get("lines"))]
+    lines += _outline_rows(payload)
+    return "\n".join(lines)
+
+
+def _outline_rows(payload):
+    """The per-file part of an outline: docstring, imports, classes, functions."""
+    lines = []
     if payload.get("docstring"):
         lines += ["", "> %s" % payload["docstring"]]
     if payload.get("imports"):
@@ -847,7 +871,7 @@ def text_outline(payload):
                 row.get("args")))
     if not (payload.get("classes") or payload.get("functions")):
         lines += ["", "No top-level classes or functions."]
-    return "\n".join(lines)
+    return lines
 
 
 def text_explain(payload):
