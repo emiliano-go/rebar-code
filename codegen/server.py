@@ -12,6 +12,7 @@ verbs instead of asking a person to remember CLI flags:
     code_run        run a snippet, test or build in a bounded sandbox
     code_search     text or regex matches across a file or a tree
     code_symbols    where a name is defined and where it is called
+    code_docs       search & cite local docs, docstrings, and installed packages
     code_git        read-only status, diff, log and show
 
 Every tool is backed by real code: ``model/rebar_paths.py`` resolves the base
@@ -57,7 +58,7 @@ import proc  # noqa: E402
 import rebar_paths  # noqa: E402
 import runner  # noqa: E402
 
-SERVER_INFO = {"name": "rebar-code", "version": "0.1.0"}
+SERVER_INFO = {"name": "rebar-code", "version": "1.0.0"}
 PROTOCOL_VERSION = "2025-06-18"
 #: Versions this server answers in the same wire shape. A client that asks for
 #: anything else is answered with the latest one it supports, as the MCP
@@ -274,6 +275,23 @@ OUTPUT_SCHEMAS = {
             "presentation": {"type": "object"},
         },
     },
+    "code_docs": {
+        "type": "object",
+        "required": ["status", "presentation"],
+        "properties": {
+            "status": {"type": "string"},
+            "query": {"type": "string"},
+            "target": {"type": "string"},
+            "package": {"type": "string"},
+            "hits": {"type": "array", "items": {"type": "object"}},
+            "total_hits": {"type": "number"},
+            "files_scanned": {"type": "number"},
+            "truncated": {"type": "boolean"},
+            "reason": {"type": "string"},
+            "detail": {"type": "string"},
+            "presentation": {"type": "object"},
+        },
+    },
     "code_git": {
         "type": "object",
         "required": ["status", "presentation"],
@@ -365,12 +383,12 @@ def tool_specs():
         {
             "name": "code_explain",
             "description": (
-                "Explain a Python file, and optionally one symbol in it, "
-                "from parsed facts: module docstring and imports, class and "
-                "function tables, and for a symbol its signature, "
-                "decorators, docstring, statements, calls, the callees "
-                "defined in the repository, and every call site that reaches "
-                "it. scope bounds that call-site scan (default: the file's "
+                "Explain a Python file, and optionally one symbol, expression, "
+                "call, decorator, or imported name in it (e.g. 'add', "
+                "'Class.method', 'Depends(get_db)', '@app.get(\"/items\")', "
+                "'Path(\"foo\").read_text()'), from parsed AST facts and static "
+                "import/docstring resolution with exact file:line citations. "
+                "scope bounds the call-site scan (default: the file's "
                 "directory; pass '.' for the repository)."),
             "inputSchema": {
                 "type": "object",
@@ -380,7 +398,8 @@ def tool_specs():
                         "description": "The Python file to explain."},
                     "symbol": {
                         "type": "string", "default": "",
-                        "description": "Optional name, or Class.method, to "
+                        "description": "Optional definition (name or Class.method) "
+                                       "or expression/call/decorator/import to "
                                        "explain in detail."},
                     "scope": {
                         "type": "string", "default": "",
@@ -582,6 +601,30 @@ def tool_specs():
             },
         },
         {
+            "name": "code_docs",
+            "description": (
+                "Search and cite documentation across local markdown/rst/txt "
+                "files, Python docstrings, and/or any installed Python package "
+                "in the active environment, returning ranked excerpts with "
+                "exact file:line citations."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string",
+                              "description": "Topic, symbol, or keywords to find."},
+                    "target": {"type": "string", "default": "",
+                               "description": "Local file or directory to search "
+                                              "(default: repository root unless "
+                                              "only package is given)."},
+                    "package": {"type": "string", "default": "",
+                                "description": "Installed Python package or module "
+                                               "name (e.g. 'pathlib', 'json', 'pytest')."},
+                    "max_results": {"type": "number", "default": 15},
+                },
+                "required": ["query"],
+            },
+        },
+        {
             "name": "code_git",
             "description": (
                 "Read-only git queries in a repository: status, diff "
@@ -726,6 +769,13 @@ def do_symbols(args):
         scope=args.get("scope", ""), limit=args.get("limit", 20))
 
 
+def do_docs(args):
+    return codeinspect.docs(
+        ROOT, args["query"], target=args.get("target", ""),
+        package=args.get("package", ""),
+        max_results=args.get("max_results", 15))
+
+
 def do_git(args):
     root = ROOT
     if args.get("root"):
@@ -811,14 +861,16 @@ def text_review(payload):
                ", clean" if payload.get("clean") else ""))
     lines = [head]
     if findings:
-        lines += ["", "| line | engine | code | message |",
+        lines += ["", "| location | engine | code | message |",
                   "| --- | --- | --- | --- |"]
         for finding in findings[:12]:
-            lines.append("| %s | %s | %s | %s |" % (
-                finding.get("line") or "",
-                finding.get("engine") or "",
-                finding.get("code") or "",
-                (finding.get("message") or "").replace("|", "\\|")[:120]))
+            loc = finding.get("citation") or str(finding.get("line") or "")
+            msg = (finding.get("message") or "").replace("|", "\\|")[:120]
+            if finding.get("hint"):
+                msg += " — " + finding["hint"].replace("|", "\\|")
+            lines.append("| `%s` | %s | %s | %s |" % (
+                loc, finding.get("engine") or "",
+                finding.get("code") or "", msg))
         if len(findings) > 12:
             lines.append("| | | | ... %d more |" % (len(findings) - 12))
     engines_na = payload.get("engines_na") or []
@@ -917,6 +969,22 @@ def text_explain(payload):
                 lines.append("| %s | %s | `%s` |" % (
                     row.get("line"), row.get("kind"),
                     (row.get("text") or "").replace("|", "\\|")))
+        if symbol.get("occurrences"):
+            lines += ["", "Occurrences:"]
+            for row in symbol["occurrences"][:10]:
+                lines.append("- `%s:%s` in `%s`" % (
+                    row.get("file"), row.get("line"),
+                    row.get("in") or "(module)"))
+        if symbol.get("resolved"):
+            lines += ["", "Resolved symbols:"]
+            for row in symbol["resolved"][:10]:
+                loc = ("%s:%s" % (row.get("file"), row.get("line"))
+                       if row.get("line") else (row.get("file") or ""))
+                doc = (" — " + row["docstring"].splitlines()[0][:100]
+                       if row.get("docstring") else "")
+                lines.append("- `%s` (%s) at `%s`: `%s`%s" % (
+                    row.get("symbol"), row.get("kind"), loc,
+                    row.get("signature") or "", doc))
         if symbol.get("callers"):
             lines += ["", "Called from:"]
             for row in symbol["callers"][:10]:
@@ -925,7 +993,7 @@ def text_explain(payload):
                 lines.append("- `%s:%s` in `%s`%s" % (
                     row.get("file"), row.get("line"),
                     row.get("in") or "(module)", mark))
-        else:
+        elif not symbol.get("resolved") and not symbol.get("occurrences"):
             lines += ["", "No call site found under `%s`. The scope defaults "
                       "to the file's directory; pass scope='.' to search the "
                       "repository (tests included)." % payload.get("scope")]
@@ -1128,6 +1196,34 @@ def text_symbols(payload):
     return "\n".join(lines)
 
 
+def text_docs(payload):
+    if payload.get("status") != "done":
+        return _na_text(payload, "searched")
+    hits = payload.get("hits") or []
+    scope_parts = []
+    if payload.get("package"):
+        scope_parts.append("package `%s`" % payload["package"])
+    if payload.get("target") or not payload.get("package"):
+        scope_parts.append("`%s`" % (payload.get("target") or "."))
+    lines = ["Docs for `%s` in %s: %d hit%s (%d file%s scanned%s)." % (
+        payload.get("query"), " + ".join(scope_parts),
+        payload.get("total_hits", len(hits)),
+        "" if payload.get("total_hits", len(hits)) == 1 else "s",
+        payload.get("files_scanned") or 0,
+        "" if payload.get("files_scanned") == 1 else "s",
+        ", truncated" if payload.get("truncated") else "")]
+    if not hits:
+        lines.append("No matching documentation found.")
+        return "\n".join(lines)
+    lines.append("")
+    for row in hits[:20]:
+        lines.append("- `%s` (`%s`, %s): %s" % (
+            row.get("citation") or ("%s:%s" % (row.get("file"), row.get("line"))),
+            row.get("symbol") or "", row.get("kind") or "doc",
+            (row.get("excerpt") or "")[:200]))
+    return "\n".join(lines)
+
+
 def text_git(payload):
     if payload.get("status") != "done":
         return _na_text(payload, "queried")
@@ -1154,13 +1250,15 @@ RENDERERS = {"code_status": text_status, "code_review": text_review,
              "code_outline": text_outline, "code_explain": text_explain,
              "code_scaffold": text_scaffold, "code_generate": text_generate,
              "code_run": text_run, "code_search": text_search,
-             "code_symbols": text_symbols, "code_git": text_git}
+             "code_symbols": text_symbols, "code_docs": text_docs,
+             "code_git": text_git}
 
 HANDLERS = {"code_status": do_status, "code_review": do_review,
             "code_outline": do_outline, "code_explain": do_explain,
             "code_scaffold": do_scaffold, "code_generate": do_generate,
             "code_run": do_run, "code_search": do_search,
-            "code_symbols": do_symbols, "code_git": do_git}
+            "code_symbols": do_symbols, "code_docs": do_docs,
+            "code_git": do_git}
 
 _VERDICTS = {"done": "done", "abstain": "na", "na": "na"}
 
@@ -1327,7 +1425,7 @@ def main():
             continue
         if isinstance(request, list):  # batch
             for one in request:
-                _handle_safely(one)
+                handle(one)
             continue
         handle(request)
     return 0

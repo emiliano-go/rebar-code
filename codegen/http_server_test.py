@@ -87,7 +87,7 @@ def test_handshake():
         names = [tool["name"] for tool in
                  ((reply or {}).get("result") or {}).get("tools") or []]
         gate("tools/list is 200", status == 200, status)
-        gate("tools/list has the ten tools", len(names) == 10, names)
+        gate("tools/list has the eleven tools", len(names) == 11, names)
         gate("tools/list includes code_run", "code_run" in names)
 
         with tempfile.TemporaryDirectory() as tmp:

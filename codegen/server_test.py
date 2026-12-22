@@ -33,7 +33,7 @@ TOTAL = [0]
 
 TOOLS = ["code_status", "code_review", "code_outline", "code_explain",
          "code_scaffold", "code_generate", "code_run", "code_search",
-         "code_symbols", "code_git"]
+         "code_symbols", "code_docs", "code_git"]
 
 APP = '''"""A tiny app, for the tools to read."""
 import os
@@ -152,7 +152,7 @@ def test_handshake():
          init.get("protocolVersion") == "2025-06-18", init.get("protocolVersion"))
     tools = (answers[1].get("result") or {}).get("tools") or []
     names = [tool.get("name") for tool in tools]
-    gate("exactly the ten tools, by name", names == TOOLS, names)
+    gate("exactly the eleven tools, by name", names == TOOLS, names)
     gate("every tool advertises an input schema",
          all(isinstance(tool.get("inputSchema"), dict) for tool in tools))
     gate("every tool advertises an output schema",
@@ -561,6 +561,158 @@ def test_honesty(tmp):
          not_python.get("detail"))
 
 
+def test_v1_pillars(tmp):
+    """1.0.0 pillars: explain expressions/classes, cite docs, find bugs, MCP batch."""
+    proj = os.path.join(tmp, "v1proj")
+    os.makedirs(proj, exist_ok=True)
+    with open(os.path.join(proj, "deps.py"), "w", encoding="utf-8") as fh:
+        fh.write(
+            'def Depends(provider):\n'
+            '    """Declare a dependency provider callable."""\n'
+            '    return provider\n\n'
+            'class Router:\n'
+            '    """Minimal HTTP route registrar."""\n'
+            '    def get(self, path):\n'
+            '        """Register a GET handler for path."""\n'
+            '        return lambda fn: fn\n'
+        )
+    svc = os.path.join(proj, "service.py")
+    with open(svc, "w", encoding="utf-8") as fh:
+        fh.write(
+            'from pathlib import Path\n'
+            'from deps import Depends, Router\n\n'
+            'app = Router()\n\n'
+            'def get_db():\n'
+            '    """Open a database session."""\n'
+            '    return object()\n\n'
+            '@app.get("/items")\n'
+            'def list_items(db=Depends(get_db)):\n'
+            '    """Return items loaded from disk."""\n'
+            '    return Path("foo").read_text()\n'
+        )
+    with open(os.path.join(proj, "GUIDE.md"), "w", encoding="utf-8") as fh:
+        fh.write(
+            '# Deployment Guide\n\n'
+            'Configure the retry_backoff timeout before starting workers.\n'
+        )
+    buggy = os.path.join(proj, "buggy.py")
+    with open(buggy, "w", encoding="utf-8") as fh:
+        fh.write(
+            'import os\n\n'
+            'def bad(items=[]):\n'
+            '    items.append(1)\n'
+            '    x = eval("1+1")\n'
+            '    return missing_name + x\n'
+        )
+
+    _pkg, app_file = tree(tmp)
+    answers, _raw = mcp_session([
+        call("code_explain", {"target": app_file, "symbol": "Store"}),
+        call("code_explain", {"target": svc, "symbol": "Depends(get_db)"}),
+        call("code_explain", {"target": svc, "symbol": '@app.get("/items")'}),
+        call("code_explain", {"target": svc, "symbol": 'Path("foo").read_text()'}),
+        call("code_explain", {"target": svc, "symbol": "totally_missing_xyz"}),
+        call("code_docs", {"query": "retry_backoff", "target": proj}),
+        call("code_docs", {"query": "database session", "target": proj}),
+        call("code_docs", {"query": "read_text", "package": "pathlib"}),
+        call("code_docs", {"query": "anything", "package": "no_such_pkg_xyz"}),
+        call("code_review", {"target": buggy}),
+        json.dumps([{"jsonrpc": "2.0", "id": 99, "method": "ping", "params": {}}]),
+    ])
+    gate("v1 pillars: one answer per request", len(answers) == 11, len(answers))
+    if len(answers) != 11:
+        return
+
+    # 1. Explaining class, expressions, decorators, calls, and honest miss
+    cls_exp = answers[0]["result"]["structuredContent"]
+    gate("code_explain explains a class",
+         cls_exp.get("status") == "done"
+         and (cls_exp.get("symbol") or {}).get("kind") == "ClassDef",
+         cls_exp.get("symbol"))
+
+    dep_exp = answers[1]["result"]["structuredContent"]
+    dep_sym = dep_exp.get("symbol") or {}
+    dep_names = {r.get("symbol") for r in dep_sym.get("resolved") or []}
+    gate("code_explain explains Depends(get_db) with resolved symbols",
+         dep_exp.get("status") == "done"
+         and "deps.Depends" in dep_names and "get_db" in dep_names
+         and bool(dep_sym.get("occurrences")),
+         (dep_names, dep_sym.get("occurrences")))
+
+    dec_exp = answers[2]["result"]["structuredContent"]
+    dec_sym = dec_exp.get("symbol") or {}
+    dec_names = {r.get("symbol") for r in dec_sym.get("resolved") or []}
+    gate("code_explain explains @app.get decorator and resolves Router.get",
+         dec_exp.get("status") == "done"
+         and dec_sym.get("kind") == "Decorator"
+         and "deps.Router.get" in dec_names,
+         (dec_sym.get("kind"), dec_names))
+
+    path_exp = answers[3]["result"]["structuredContent"]
+    path_sym = path_exp.get("symbol") or {}
+    path_resolved = path_sym.get("resolved") or []
+    gate("code_explain explains Path('foo').read_text() via stdlib AST",
+         path_exp.get("status") == "done"
+         and any("read_text" in (r.get("symbol") or "") and r.get("line", 0) > 0
+                 for r in path_resolved),
+         path_resolved)
+
+    miss_exp = answers[4]["result"]["structuredContent"]
+    gate("code_explain still refuses an unknown bare name",
+         miss_exp.get("status") == "na" and miss_exp.get("reason") == "no_symbol",
+         miss_exp.get("reason"))
+
+    # 2. Finding & citing docs (local markdown, local docstring, installed pkg)
+    md_docs = answers[5]["result"]["structuredContent"]
+    md_hits = md_docs.get("hits") or []
+    gate("code_docs finds local markdown with file:line citation",
+         md_docs.get("status") == "done" and bool(md_hits)
+         and md_hits[0].get("citation", "").endswith("GUIDE.md:3"),
+         md_hits[:1])
+
+    py_docs = answers[6]["result"]["structuredContent"]
+    py_hits = py_docs.get("hits") or []
+    gate("code_docs finds local Python docstring with file:line citation",
+         py_docs.get("status") == "done" and bool(py_hits)
+         and py_hits[0].get("symbol") == "get_db"
+         and ":" in (py_hits[0].get("citation") or ""),
+         py_hits[:1])
+
+    pkg_docs = answers[7]["result"]["structuredContent"]
+    pkg_hits = pkg_docs.get("hits") or []
+    gate("code_docs finds installed package docs with exact file:line citation",
+         pkg_docs.get("status") == "done" and bool(pkg_hits)
+         and any("read_text" in (h.get("symbol") or "") and h.get("line", 0) > 0
+                 and os.path.isfile(h.get("file") or "") for h in pkg_hits),
+         pkg_hits[:2])
+
+    no_pkg = answers[8]["result"]["structuredContent"]
+    gate("code_docs reports missing package honestly",
+         no_pkg.get("status") == "na" and no_pkg.get("reason") == "no_package",
+         no_pkg.get("reason"))
+
+    # 3. Finding bugs (unused import, mutable default, undefined name, eval)
+    rev = answers[9]["result"]["structuredContent"]
+    findings = rev.get("findings") or []
+    codes = {f.get("code") for f in findings}
+    gate("code_review catches unused import, mutable default, undefined name, eval",
+         rev.get("status") == "done" and rev.get("clean") is False
+         and {"F401", "F821", "mutable-default", "dynamic-code"}.issubset(codes),
+         codes)
+    gate("code_review attaches file:line citations and fix hints",
+         all(":" in (f.get("citation") or "") for f in findings)
+         and any(f.get("hint") for f in findings),
+         findings)
+    gate("code_review deduplicates pyflakes lines already reported by ruff",
+         not any(f.get("engine") == "pyflakes" for f in findings),
+         [(f.get("engine"), f.get("line")) for f in findings])
+
+    # 4. Clean MCP batch round-trip
+    gate("MCP stdio batch request answers cleanly",
+         answers[10].get("id") == 99 and answers[10].get("result") == {},
+         answers[10])
+
+
 def main():
     test_handshake()
     test_errors()
@@ -572,6 +724,7 @@ def main():
         test_scope(tmp)
         test_git(tmp)
         test_honesty(tmp)
+        test_v1_pillars(tmp)
     print("SERVER-DONE %d/%d" % (TOTAL[0] - len(FAILS), TOTAL[0]))
     return 1 if FAILS else 0
 

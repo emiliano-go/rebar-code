@@ -11,7 +11,9 @@ resolves it, so the tools and the model always describe the same checkout.
 """
 
 import ast
+import builtins
 import fnmatch
+import importlib.util
 import os
 import re
 import shutil
@@ -371,6 +373,260 @@ def symbol_facts(node, path, root, tree, scope):
     }
 
 
+def _import_map(tree):
+    """Map locally bound import names to ``(module, orig_name)``."""
+    mapping = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".")[0]
+                mapping[local] = (alias.name, "")
+        elif isinstance(node, ast.ImportFrom):
+            mod = "." * (node.level or 0) + (node.module or "")
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                mapping[local] = (mod, alias.name)
+    return mapping
+
+
+def _module_assigns(tree):
+    """Top-level ``name = expr`` bindings: ``{name: (line, value_node)}``."""
+    out = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], ast.Name):
+            out.setdefault(node.targets[0].id, (node.lineno, node.value))
+        elif isinstance(node, ast.AnnAssign) \
+                and isinstance(node.target, ast.Name) and node.value is not None:
+            out.setdefault(node.target.id, (node.lineno, node.value))
+    return out
+
+
+def _find_module_file(mod_name, base_dir=""):
+    """Locate a Python module's ``.py`` file statically, local or installed."""
+    if not mod_name:
+        return None
+    if mod_name.startswith(".") and base_dir:
+        dots = len(mod_name) - len(mod_name.lstrip("."))
+        rest = mod_name[dots:]
+        cur = base_dir
+        for _ in range(dots - 1):
+            cur = os.path.dirname(cur)
+        parts = rest.split(".") if rest else []
+        cand = os.path.join(cur, *parts)
+        for p in (cand + ".py", os.path.join(cand, "__init__.py")):
+            if os.path.isfile(p):
+                return p
+        return None
+    if base_dir:
+        cand = os.path.join(base_dir, *mod_name.split("."))
+        for p in (cand + ".py", os.path.join(cand, "__init__.py")):
+            if os.path.isfile(p):
+                return p
+    try:
+        spec = importlib.util.find_spec(mod_name)
+    except (ImportError, ValueError, ModuleNotFoundError, AttributeError):
+        return None
+    if spec and spec.origin and spec.origin.endswith(".py") \
+            and os.path.isfile(spec.origin):
+        return spec.origin
+    return None
+
+
+def _resolve_module_symbol(mod_name, attr_name="", base_dir="", depth=2):
+    """Resolve ``mod_name`` (and optional ``attr_name``) via static AST."""
+    path = _find_module_file(mod_name, base_dir=base_dir)
+    if not path:
+        return None
+    try:
+        mod_tree = ast.parse(read_source(path))
+    except (OSError, SyntaxError, ValueError):
+        return None
+    if not attr_name:
+        return {"symbol": mod_name, "module": mod_name, "kind": "module",
+                "signature": "module %s" % mod_name, "file": path, "line": 1,
+                "docstring": (ast.get_docstring(mod_tree) or "").strip()[:400]}
+    found = _find_symbol(mod_tree, attr_name)
+    if found is not None:
+        sig = (_signature(found) if not isinstance(found, ast.ClassDef)
+               else "class %s" % found.name)
+        return {"symbol": "%s.%s" % (mod_name, attr_name), "module": mod_name,
+                "kind": type(found).__name__, "signature": sig,
+                "file": path, "line": found.lineno,
+                "docstring": (ast.get_docstring(found) or "").strip()[:400]}
+    if "." in attr_name:
+        cls_name, meth_name = attr_name.split(".", 1)
+        cls_node = _find_symbol(mod_tree, cls_name)
+        if isinstance(cls_node, ast.ClassDef):
+            for base in cls_node.bases:
+                base_name = _dotted(base).split(".")[-1]
+                inherited = _find_symbol(mod_tree, "%s.%s" % (base_name, meth_name))
+                if inherited is not None:
+                    return {"symbol": "%s.%s" % (mod_name, attr_name),
+                            "module": mod_name,
+                            "kind": type(inherited).__name__,
+                            "signature": _signature(inherited),
+                            "file": path, "line": inherited.lineno,
+                            "docstring": (ast.get_docstring(inherited) or "").strip()[:400]}
+    if depth > 0:
+        head = attr_name.split(".")[0]
+        tail = attr_name[len(head):]
+        imports = _import_map(mod_tree)
+        if head in imports:
+            sub_mod, orig = imports[head]
+            if sub_mod.startswith("."):
+                pkg_dir = os.path.dirname(path)
+                sub_path = _find_module_file(sub_mod, base_dir=pkg_dir)
+                if sub_path:
+                    return _resolve_module_symbol(
+                        sub_mod, (orig + tail) if orig else tail.lstrip("."),
+                        base_dir=pkg_dir, depth=depth - 1)
+            elif sub_mod:
+                return _resolve_module_symbol(
+                    sub_mod, (orig + tail) if orig else tail.lstrip("."),
+                    base_dir=os.path.dirname(path), depth=depth - 1)
+    return None
+
+
+def _explain_expression(tree, path, root, scope, symbol):
+    """Explain a Python expression, call, decorator, or imported symbol."""
+    raw = symbol.strip()
+    is_decorator = raw.startswith("@")
+    clean = raw[1:].strip() if is_decorator else raw
+    try:
+        expr_tree = ast.parse(clean, mode="eval")
+    except SyntaxError:
+        return None
+    expr = expr_tree.body
+    unparsed = ast.unparse(expr)
+    relpath = rel(path, root)
+    base_dir = os.path.dirname(path)
+    imports = _import_map(tree)
+    assigns = _module_assigns(tree)
+    definitions = _definition_index(root, scope)
+    owners = _enclosing(tree)
+
+    occurrences = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.expr) and type(node) is type(expr):
+            try:
+                if ast.unparse(node) == unparsed:
+                    occurrences.append({
+                        "file": relpath, "line": getattr(node, "lineno", 0),
+                        "in": owners.get(node, "")})
+            except Exception:
+                continue
+
+    resolved, seen_keys = [], set()
+
+    def add_resolved(key, item):
+        if item and key not in seen_keys:
+            seen_keys.add(key)
+            resolved.append(item)
+
+    def resolve_name(name, attr=""):
+        local = _find_symbol(tree, "%s.%s" % (name, attr) if attr else name)
+        if local is not None:
+            sig = (_signature(local) if not isinstance(local, ast.ClassDef)
+                   else "class %s" % local.name)
+            add_resolved((name, attr), {
+                "symbol": "%s.%s" % (name, attr) if attr else name,
+                "kind": type(local).__name__, "signature": sig,
+                "file": relpath, "line": local.lineno,
+                "docstring": (ast.get_docstring(local) or "").strip()[:400]})
+            return
+        if name in assigns:
+            aline, aval = assigns[name]
+            rhs = ast.unparse(aval)[:100]
+            if not attr:
+                add_resolved((name, ""), {
+                    "symbol": name, "kind": "Assign",
+                    "signature": "%s = %s" % (name, rhs),
+                    "file": relpath, "line": aline, "docstring": ""})
+            if isinstance(aval, ast.Call):
+                ctor = _dotted(aval.func).split(".")[0]
+                if ctor in imports:
+                    mod, orig = imports[ctor]
+                    target_attr = ("%s.%s" % (orig, attr)) if (orig and attr) else (orig or attr)
+                    add_resolved((name, attr or ctor),
+                                 _resolve_module_symbol(mod, target_attr, base_dir=base_dir))
+        if name in imports:
+            mod, orig = imports[name]
+            if orig and attr:
+                target_attr = "%s.%s" % (orig, attr)
+            elif orig:
+                target_attr = orig
+            else:
+                target_attr = attr
+            info = _resolve_module_symbol(mod, target_attr, base_dir=base_dir)
+            if info:
+                add_resolved((name, attr), info)
+            else:
+                add_resolved((name, attr), {
+                    "symbol": "%s.%s" % (name, attr) if attr else name,
+                    "module": mod, "kind": "Import",
+                    "signature": "from %s import %s" % (mod, orig) if orig else "import %s" % mod,
+                    "file": relpath, "line": 0, "docstring": ""})
+            return
+        if not attr and name in definitions:
+            d = definitions[name]
+            add_resolved((name, ""), {
+                "symbol": name, "kind": d["kind"], "signature": name,
+                "file": d["file"], "line": d["line"], "docstring": ""})
+            return
+        if not attr and hasattr(builtins, name):
+            obj = getattr(builtins, name)
+            doc = (getattr(obj, "__doc__", "") or "").strip()
+            add_resolved((name, ""), {
+                "symbol": name, "kind": "builtin", "signature": name,
+                "file": "builtins", "line": 0,
+                "docstring": doc[:300]})
+
+    calls = []
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Call):
+            callee = _dotted(node.func)
+            if callee:
+                calls.append(callee)
+        if isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
+                resolve_name(node.value.func.id, node.attr)
+            elif isinstance(node.value, ast.Name):
+                resolve_name(node.value.id, node.attr)
+            else:
+                chain = _dotted(node)
+                parts = chain.split(".")
+                if len(parts) >= 2:
+                    resolve_name(parts[0], ".".join(parts[1:]))
+        elif isinstance(node, ast.Name):
+            resolve_name(node.id)
+
+    if isinstance(expr, ast.Name) and not occurrences and not resolved:
+        return None
+
+    primary_doc = next((r["docstring"] for r in resolved if r.get("docstring")), "")
+    first_line = (occurrences[0]["line"] if occurrences
+                  else (resolved[0]["line"] if resolved else 0))
+    return {
+        "name": raw,
+        "kind": "Decorator" if is_decorator else type(expr).__name__,
+        "signature": unparsed,
+        "line": first_line,
+        "span": 1,
+        "decorators": [],
+        "docstring": primary_doc,
+        "statements": [],
+        "occurrences": occurrences[:20],
+        "resolved": resolved[:12],
+        "calls": sorted(set(calls))[:20],
+        "callees_defined_in_repo": [],
+        "callers": [],
+        "callers_truncated": False,
+    }
+
+
 def explain(root, target, symbol="", scope=""):
     """A file's structure, and one symbol's facts when a name is given.
 
@@ -419,12 +675,16 @@ def explain(root, target, symbol="", scope=""):
     facts["scope"] = rel(scan, root)
     if symbol:
         found = _find_symbol(tree, symbol)
-        if found is None:
-            facts.update({"status": "na", "reason": "no_symbol",
-                          "detail": "no definition named %r in %s"
-                                    % (symbol, facts["file"])})
-            return facts
-        facts["symbol"] = symbol_facts(found, path, root, tree, scan)
+        if found is not None:
+            facts["symbol"] = symbol_facts(found, path, root, tree, scan)
+        else:
+            expr_facts = _explain_expression(tree, path, root, scan, symbol)
+            if expr_facts is None:
+                facts.update({"status": "na", "reason": "no_symbol",
+                              "detail": "no definition or expression %r in %s"
+                                        % (symbol, facts["file"])})
+                return facts
+            facts["symbol"] = expr_facts
     facts["status"] = "done"
     return facts
 
@@ -642,6 +902,161 @@ def symbols(root, name, target="", scope="", limit=20):
             "truncated": truncated}
 
 
+# --- docs -------------------------------------------------------------------
+
+DOC_EXTS = {".md", ".rst", ".txt"}
+MAX_DOC_FILES = 300
+
+
+def _score_doc(text, symbol, terms, phrase):
+    hay = (symbol + "\n" + text).lower()
+    matched = sum(1 for t in terms if t in hay)
+    if not matched:
+        return 0
+    if len(terms) <= 3 and matched < len(terms):
+        return 0
+    if len(terms) > 3 and matched < (len(terms) + 1) // 2:
+        return 0
+    score = matched * 3
+    if phrase in hay:
+        score += 10
+    if symbol and any(t in symbol.lower() for t in terms):
+        score += 4
+    return score
+
+
+def _doc_excerpt(text, terms, phrase, base_line):
+    lines = text.splitlines()
+    hit_idx = 0
+    for idx, line in enumerate(lines):
+        low = line.lower()
+        if phrase in low or any(t in low for t in terms):
+            hit_idx = idx
+            break
+    snippet = " ".join(ln.strip() for ln in lines[hit_idx:hit_idx + 3] if ln.strip())
+    return base_line + hit_idx, snippet[:240]
+
+
+def _scan_py_docs(path, label, source_tag, terms, phrase):
+    try:
+        tree = ast.parse(read_source(path))
+    except (OSError, SyntaxError, ValueError):
+        return []
+    hits = []
+    entries = [("module", tree)] + list(_named_definitions(tree))
+    for qualname, node in entries:
+        doc = ast.get_docstring(node, clean=True)
+        if not doc:
+            continue
+        score = _score_doc(doc, qualname, terms, phrase)
+        if not score:
+            continue
+        body = getattr(node, "body", [])
+        doc_line = body[0].lineno if body else getattr(node, "lineno", 1)
+        line, excerpt = _doc_excerpt(doc, terms, phrase, doc_line)
+        hits.append({"file": label, "line": line,
+                     "citation": "%s:%d" % (label, line),
+                     "symbol": qualname, "kind": "docstring",
+                     "source": source_tag, "excerpt": excerpt, "score": score})
+    return hits
+
+
+def _scan_text_docs(path, label, source_tag, terms, phrase):
+    text = read_text(path)
+    if not text:
+        return []
+    hits, heading = [], os.path.basename(label)
+    lines = text.splitlines()
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            heading = stripped.lstrip("#").strip() or heading
+        score = _score_doc(stripped, heading, terms, phrase)
+        if not score:
+            continue
+        snippet = " ".join(ln.strip() for ln in lines[idx - 1:idx + 2] if ln.strip())
+        hits.append({"file": label, "line": idx,
+                     "citation": "%s:%d" % (label, idx),
+                     "symbol": heading, "kind": "doc",
+                     "source": source_tag, "excerpt": snippet[:240],
+                     "score": score})
+        if len(hits) >= 5:
+            break
+    return hits
+
+
+def _package_doc_files(package):
+    try:
+        spec = importlib.util.find_spec(package)
+    except (ImportError, ValueError, ModuleNotFoundError, AttributeError):
+        return None
+    if spec is None:
+        return None
+    files = []
+    if spec.submodule_search_locations:
+        for loc in spec.submodule_search_locations:
+            if os.path.isdir(loc):
+                files.extend(walk_files(loc, limit=MAX_DOC_FILES))
+    elif spec.origin and os.path.isfile(spec.origin):
+        files.append(spec.origin)
+    return [f for f in files[:MAX_DOC_FILES]
+            if f.endswith(".py") or os.path.splitext(f)[1].lower() in DOC_EXTS]
+
+
+def docs(root, query, target="", package="", max_results=15):
+    """Search local docs/docstrings and/or an installed Python package with
+    exact ``file:line`` citations."""
+    root = os.path.abspath(root)
+    if not isinstance(query, str) or not query.strip():
+        return {"status": "na", "reason": "empty_query",
+                "detail": "query must be a non-empty string"}
+    phrase = query.strip().lower()
+    terms = sorted(set(re.findall(r"[a-z0-9_.-]+", phrase)))
+    if not terms:
+        return {"status": "na", "reason": "empty_query",
+                "detail": "query has no searchable terms"}
+    max_results = bounded(max_results, 1, 50, "max_results")
+
+    sources = []
+    if package:
+        pkg_files = _package_doc_files(package.strip())
+        if pkg_files is None:
+            return {"status": "na", "reason": "no_package",
+                    "detail": "package %r is not installed in %s"
+                              % (package, sys.executable)}
+        sources.append(("package:" + package.strip(), pkg_files, False))
+    if target or not package:
+        path = resolve_target(root, target) if target else root
+        if path is None:
+            return {"status": "na", "reason": "no_target",
+                    "detail": "no file or directory at %r under %s"
+                              % (target, root)}
+        local_files = ([path] if os.path.isfile(path)
+                       else walk_files(path, limit=MAX_DOC_FILES))
+        local_files = [f for f in local_files
+                       if (f.endswith(".py")
+                           or os.path.splitext(f)[1].lower() in DOC_EXTS)
+                       and _size(f) <= MAX_FILE_BYTES]
+        sources.append(("local", local_files, True))
+
+    hits, files_scanned = [], 0
+    for source_tag, file_list, use_rel in sources:
+        for one in file_list:
+            files_scanned += 1
+            label = rel(one, root) if use_rel else one
+            if one.endswith(".py"):
+                hits.extend(_scan_py_docs(one, label, source_tag, terms, phrase))
+            else:
+                hits.extend(_scan_text_docs(one, label, source_tag, terms, phrase))
+    hits.sort(key=lambda h: (-h["score"], h["file"], h["line"]))
+    truncated = len(hits) > max_results
+    shown = hits[:max_results]
+    return {"status": "done", "query": query.strip(), "target": target,
+            "package": package.strip() if package else "",
+            "hits": shown, "total_hits": len(hits),
+            "files_scanned": files_scanned, "truncated": truncated}
+
+
 # --- generation -------------------------------------------------------------
 
 def _model_ready(ckpt="", gate_ckpt="", index=""):
@@ -839,6 +1254,85 @@ def _review_honesty(got, files=None):
     return got
 
 
+_REVIEW_HINTS = {
+    "F401": "Remove the unused import or use it.",
+    "F821": "Define or import this name before referencing it.",
+    "F841": "Use the assigned variable or remove it.",
+    "E722": "Catch a specific exception type instead of bare except.",
+    "B006": "Default to None and allocate the mutable object inside the function.",
+    "S307": "Avoid eval(); use ast.literal_eval() for safe literal parsing.",
+    "S102": "Avoid exec() on dynamic input.",
+    "S602": "Avoid shell=True; pass an argument list instead.",
+    "mutable-default": "Default to None and initialize the mutable value in the body.",
+    "dynamic-code": "Avoid eval/exec/compile; use ast.literal_eval() for data.",
+    "bare-except": "Catch a specific exception (e.g. except ValueError:) instead of bare except.",
+    "long-function": "Split into smaller focused helper functions.",
+    "deep-nesting": "Use early returns or extract helpers to flatten nesting.",
+}
+
+
+def _ast_bug_checks(path):
+    """Generalized Python AST bug checks complementing ruff/structure."""
+    try:
+        tree = ast.parse(read_source(path))
+    except (OSError, SyntaxError, ValueError):
+        return []
+    fname = os.path.basename(path)
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            callee = _dotted(node.func)
+            if callee in ("eval", "exec", "compile"):
+                out.append({"engine": "structure", "file": fname,
+                            "line": node.lineno, "code": "dynamic-code",
+                            "message": "calls %s() (dynamic code execution)" % callee})
+        elif isinstance(node, ast.ExceptHandler) and node.type is None:
+            out.append({"engine": "structure", "file": fname,
+                        "line": node.lineno, "code": "bare-except",
+                        "message": "bare except catches BaseException"})
+    return out
+
+
+def _enrich_review(got, path, mode):
+    """Add exact file:line citations, fix hints, and generalized AST checks."""
+    if not isinstance(got, dict) or got.get("status") != "done":
+        return got
+    findings = list(got.get("findings") or [])
+    if mode == "lint" and path and os.path.isfile(path) and path.endswith(".py"):
+        existing = {(f.get("line"), f.get("code")) for f in findings}
+        for item in _ast_bug_checks(path):
+            if (item["line"], item["code"]) not in existing:
+                findings.append(item)
+    ruff_lines = {(f.get("file"), f.get("line")) for f in findings
+                  if (f.get("engine") or "").startswith("ruff")}
+    deduped = []
+    for f in findings:
+        if f.get("engine") == "pyflakes" and (f.get("file"), f.get("line")) in ruff_lines:
+            continue
+        row = dict(f)
+        fname = row.get("file") or ""
+        line = row.get("line") or 0
+        row["citation"] = ("%s:%d" % (fname, line)) if (fname and line) else fname
+        hint = _REVIEW_HINTS.get(row.get("code") or "")
+        if hint:
+            row["hint"] = hint
+        deduped.append(row)
+    got["findings"] = deduped
+    delta = len(deduped) - len(findings)
+    if got.get("files") is None:
+        counts = {}
+        for f in deduped:
+            eng = f.get("engine") or "unknown"
+            counts[eng] = counts.get(eng, 0) + 1
+        got["counts"] = counts
+        got["total_findings"] = len(deduped)
+    elif delta:
+        got["total_findings"] = max(len(deduped), (got.get("total_findings") or 0) + delta)
+    if deduped:
+        got["clean"] = False
+    return got
+
+
 def review(root, target, mode="lint"):
     """The base's review handler over a disk target or a whole tree."""
     if mode not in ("lint", "security"):
@@ -865,7 +1359,7 @@ def review(root, target, mode="lint"):
     if got is None:
         return {"status": "na", "reason": "not_a_review_command",
                 "detail": text}
-    return _review_honesty(got, files)
+    return _enrich_review(_review_honesty(got, files), path, mode)
 
 
 def outline(root, target):
